@@ -1738,6 +1738,7 @@ const VOCI_DEFAULT = [
   {id:'rata_mutuo',     nome:'Rata mutuo',                  categoria:'Casa', gruppo:'ricorrenti', regole:[{re:'procedura mutui|0246766500000|mutuo', min:100}]},
   {id:'ass_vita_mutuo', nome:'Assicurazione vita mutuo',    categoria:'Casa', gruppo:'ricorrenti', regole:[{re:'procedura mutui|0247075100000', max:100}]},
   {id:'azimut',         nome:'Azimut',                      categoria:'Investimenti', gruppo:'ricorrenti', regole:[{re:'az fund|azimut'}]},
+  {id:'pac_tr',         nome:'PAC Trade Republic',          categoria:'Investimenti', gruppo:'ricorrenti', regole:[{re:'^pac\\b'}]},
   {id:'fastweb',        nome:'Fastweb',                     categoria:'Utenze', gruppo:'ricorrenti', regole:[{re:'fastweb'}]},
   {id:'iliad',          nome:'Iliad',                       categoria:'Utenze', gruppo:'ricorrenti', regole:[{re:'iliad'}]},
   {id:'amazon_prime',   nome:'Amazon Prime',                categoria:'Abbonamenti', gruppo:'ricorrenti', regole:[{re:'amazon prime'}]},
@@ -1771,6 +1772,44 @@ function vociInit() {
 function vociTutte() { return (state.budget && state.budget.voci) || []; }
 function vocePerId(id) { return vociTutte().find(v => v.id === id) || null; }
 function voceNome(id) { const v = vocePerId(id); return v ? v.nome : ''; }
+
+// ─── Trade Republic: saveback, round up e PAC (novembre 2026) ─────
+// Saveback: l'1% delle spese con carta entra come contante («Cash reward allocation»)
+// e il giorno dopo esce con un acquisto del piano. Round up: nessun accredito, solo
+// l'acquisto che somma gli arrotondamenti. PAC: acquisto dell'importo della voce
+// «PAC Trade Republic» (50 se la voce non c'è). Gli acquisti hanno tutti la descrizione
+// «Savings plan execution <ISIN> <emittente> - <strumento>, quantity: …»: si
+// distinguono solo per l'importo. La descrizione nuova si ricava solo dal testo della
+// descrizione (anche se troncata a 100 caratteri), così import e migrazione coincidono
+// e il reimport dello stesso file non crea doppioni.
+const TR_PAC_IMPORTO_DEF = 50;
+function trImportoPac(anno) {
+  const A = state.budget && state.budget.anni && state.budget.anni[anno];
+  const c = A && A.righe && A.righe.pac_tr;
+  const v = c ? _num(c.importo) : null;
+  return v > 0 ? v : TR_PAC_IMPORTO_DEF;
+}
+function trStrumento(desc) {
+  const m = String(desc || '').match(/^savings plan execution\s+\S+\s+(.*)$/i);
+  let s = m ? m[1] : '';
+  s = s.split(',')[0];
+  if(s.includes(' - ')) s = s.split(' - ').slice(1).join(' - ');
+  s = s.split(/\s+UCITS\b/i)[0].trim();
+  return s.substring(0, 40).trim();
+}
+// { desc, categoria } per le righe speciali di Trade Republic, altrimenti null
+function trDescrizioneSpeciale(tipoOp, desc, nome, importo, dataStr) {
+  const d = String(desc || '').trim();
+  if(tipoOp === 'BENEFITS_SAVEBACK' || /^cash reward allocation\b/i.test(d))
+    return { desc: 'Saveback (1% spese carta)', categoria: 'Entrate' };
+  if((tipoOp === 'BUY' || !tipoOp) && /^savings plan execution\b/i.test(d)) {
+    const anno = parseInt(String(dataStr || '').substring(0, 4), 10);
+    const pac = Math.abs(Math.abs(+importo || 0) - trImportoPac(anno)) < 0.005;
+    const s = trStrumento(d) || String(nome || '').trim();
+    return { desc: (pac ? 'PAC' : 'Round up / Saveback') + (s ? ' → ' + s : ''), categoria: 'Investimenti' };
+  }
+  return null;
+}
 
 function _normDesc(d) { return String(d || '').toLowerCase().replace(/\s+/g, ' ').trim(); }
 function _regolaOk(r, d, importo) {
@@ -2003,6 +2042,30 @@ const MIGRAZIONI_UNA_TANTUM = [
       const v = vocePerId('sheida');
       if(v && v.entroGiorno == null) { v.entroGiorno = 7; return 1; }
       return 0;
+  }},
+  // Novembre 2026: saveback, round up e PAC su Trade Republic. I movimenti già caricati
+  // prendono le descrizioni nuove (la versione vecchia va tra le lapidi, perché la
+  // descrizione fa parte della chiave dell'unione con Drive) e il PAC da 50 al mese
+  // entra nel budget come spesa ricorrente da novembre 2026.
+  { id: 'f10_tr_saveback_pac', run() {
+      let n = 0;
+      state.transactions.forEach(tx => {
+        const sp = trDescrizioneSpeciale('', tx.descrizione, '', tx.importo, tx.data);
+        if(!sp || (tx.descrizione === sp.desc && tx.categoria === sp.categoria)) return;
+        txSegnaEliminate([Object.assign({}, tx)]);
+        tx.descrizione = sp.desc;
+        if(tx.categoria !== sp.categoria) { tx.categoria = sp.categoria; delete tx.voce; delete tx.voceManuale; }
+        tx.mod = Date.now();
+        assegnaVoceAuto(tx);
+        n++;
+      });
+      const b = state.budget;
+      if(b && b.anni) {
+        if(b.anni[2026] && b.anni[2026].righe && !b.anni[2026].righe.pac_tr) { b.anni[2026].righe.pac_tr = { importo: 50, da: 10 }; n++; }
+        if(b.anni[2027] && b.anni[2027].righe && !b.anni[2027].righe.pac_tr) { b.anni[2027].righe.pac_tr = { importo: 50 }; n++; }
+        if(n) b.aggiornato = new Date().toISOString();
+      }
+      return n;
   }},
   { id: 'f1_varie', run() {
       let n = 0;
@@ -5568,7 +5631,10 @@ function parseCSV(text, filename) {
       const desc2 = cleanVal(cells[trIName]||'');
       const desc3 = cleanVal(cells[trISym]||'');
       const descParts = [desc1||desc2, desc3].filter(p => p && p !== '-');
-      const desc = descParts.join(' ').substring(0, 100);
+      let desc = descParts.join(' ').substring(0, 100);
+      // Saveback, round up e PAC (novembre 2026): descrizioni leggibili al posto dei codici
+      const trSpec = trDescrizioneSpeciale(tipoOp, desc1, desc2, importo, cleanVal(cells[trIData]||''));
+      if(trSpec) desc = trSpec.desc;
       if(!desc && importo === 0) continue;
 
       const data = parseDate(cleanVal(cells[trIData]||''));
@@ -5576,7 +5642,9 @@ function parseCSV(text, filename) {
 
       // Categoria in base al tipo operazione
       let categoria;
-      if(tipoOp === 'INTEREST_PAYMENT') {
+      if(trSpec) {
+        categoria = trSpec.categoria;
+      } else if(tipoOp === 'INTEREST_PAYMENT') {
         categoria = 'Entrate';
       } else if(tipoOp === 'TAX_OPTIMIZATION') {
         categoria = 'Tasse/Contributi';
