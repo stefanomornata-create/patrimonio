@@ -2067,6 +2067,18 @@ const MIGRAZIONI_UNA_TANTUM = [
       }
       return n;
   }},
+  // La riga del PAC aggiunta da f10 può essersi persa nell'unione con Drive (un dispositivo
+  // con la versione precedente dell'app ha salvato l'anno senza la riga, con una modifica
+  // più recente). La rimette se manca; save() registra la modifica, che così vince.
+  { id: 'f11_pac_tr_ripristino', run() {
+      const b = state.budget; let n = 0;
+      if(b && b.anni) {
+        if(b.anni[2026] && b.anni[2026].righe && !b.anni[2026].righe.pac_tr) { b.anni[2026].righe.pac_tr = { importo: 50, da: 10 }; n++; }
+        if(b.anni[2027] && b.anni[2027].righe && !b.anni[2027].righe.pac_tr) { b.anni[2027].righe.pac_tr = { importo: 50 }; n++; }
+        if(n) b.aggiornato = new Date().toISOString();
+      }
+      return n;
+  }},
   { id: 'f1_varie', run() {
       let n = 0;
       state.transactions.forEach(tx => {
