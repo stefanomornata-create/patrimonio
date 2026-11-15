@@ -1017,9 +1017,29 @@ body { font-size: 15px; -webkit-font-smoothing: antialiased; }
 .ag-altro { border-top: 1px solid var(--border); }
 .ag-altro summary { list-style: none; height: 44px; display: flex; align-items: center; justify-content: space-between; font-size: 14px; cursor: pointer; }
 .ag-altro summary::-webkit-details-marker { display: none; }
+/* Schermata d'accesso all'apertura (come nel portale revisione) */
+#accesso { position: fixed; inset: 0; z-index: 9999; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 24px; }
+#accesso[hidden] { display: none; }
+#accesso .acc-box { width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 14px; text-align: center; }
+#accesso h1 { font-family: 'DM Serif Display', serif; font-size: 34px; color: var(--accent); margin: 0; }
+#accesso p { margin: 0; color: var(--text-muted); font-size: 15px; line-height: 1.5; }
+#accesso .acc-btn { background: var(--accent); color: #fff; border: 0; border-radius: 12px; padding: 14px 18px; font-size: 16px; font-weight: 600; cursor: pointer; font-family: inherit; }
+#accesso .acc-btn:disabled { opacity: .6; cursor: default; }
+#accesso .acc-salta { background: none; border: 0; color: var(--text-muted); font-size: 13px; text-decoration: underline; cursor: pointer; font-family: inherit; }
+#accesso .acc-msg { min-height: 1.2em; font-size: 13px; }
+body.acc-aperto { overflow: hidden; }
 </style>
 </head>
 <body>
+<div id="accesso" hidden>
+  <div class="acc-box">
+    <h1>Patrimonio</h1>
+    <p>Accedi a Google Drive per ritrovare i tuoi dati aggiornati.</p>
+    <button type="button" class="acc-btn" id="acc-login" onclick="accessoLogin()">Accedi a Google Drive</button>
+    <p class="acc-msg" id="acc-msg"></p>
+    <button type="button" class="acc-salta" onclick="accessoChiudi()">Continua senza Drive</button>
+  </div>
+</div>
 
 <div class="shell">
 
@@ -6607,14 +6627,18 @@ function gdriveSignIn(silenzioso) {
       if(resp.error) {
         gdriveLog('✗ Errore di autenticazione: ' + resp.error, 'err');
         renderGdriveStatus();
+        accessoMsg('Accesso non riuscito: riprova.', true);
         return;
       }
       _gdriveImpostaSessione(resp.access_token, Date.now() + (+resp.expires_in || 3600) * 1000);
       gdriveLog('✓ Connesso a Google Drive', 'ok');
       renderGdriveStatus();
-      try { await gdriveFindOrCreateFile(); } catch(e) { if(e.message !== 'auth') gdriveLog('✗ Errore: ' + e.message, 'err'); return; }
-      await gdriveSincronizza();
-    }
+      accessoMsg('Collegato: sto aggiornando i dati…');
+      try { await gdriveFindOrCreateFile(); } catch(e) { if(e.message !== 'auth') gdriveLog('✗ Errore: ' + e.message, 'err'); accessoChiudi(); return; }
+      try { await gdriveSincronizza(); } finally { accessoChiudi(); }
+    },
+    // finestra di Google chiusa senza accedere
+    error_callback: () => { accessoMsg('Accesso annullato.', true); }
   });
   // al ricollegamento Google di solito non richiede di nuovo il consenso
   client.requestAccessToken(silenzioso ? { prompt: '' } : {});
@@ -6802,6 +6826,33 @@ function scheduleDriveSave() {
 }
 
 
+// ─── Schermata d'accesso all'apertura ──────────────────────────────
+// Compare quando si apre l'app senza una sessione Drive valida; si chiude dopo l'accesso
+// e la sincronizzazione (oppure con «Continua senza Drive»).
+function accessoMsg(t, errore) {
+  const m = document.getElementById('acc-msg'), b = document.getElementById('acc-login');
+  if(m) { m.textContent = t || ''; m.style.color = errore ? 'var(--danger)' : 'var(--text-muted)'; }
+  if(b) b.disabled = !errore && !!t;
+}
+function accessoApri() {
+  const a = document.getElementById('accesso'); if(!a) return;
+  a.hidden = false; document.body.classList.add('acc-aperto'); accessoMsg('');
+}
+function accessoChiudi() {
+  const a = document.getElementById('accesso'); if(!a || a.hidden) return;
+  a.hidden = true; document.body.classList.remove('acc-aperto');
+  try { renderAll(); } catch(e) { console.warn(e); }
+  renderGdriveStatus();
+}
+function accessoLogin() {
+  if(typeof google === 'undefined' || !google.accounts || !google.accounts.oauth2) {
+    accessoMsg('Il servizio di accesso Google si sta ancora caricando: riprova tra qualche secondo.', true); return;
+  }
+  accessoMsg('Accesso in corso…');
+  let usato = false; try { usato = localStorage.getItem('gdrive_auto') === '1'; } catch(e) {}
+  gdriveSignIn(usato);
+}
+
 // ─── Init ─────────────────────────────────────────────────────────
 // Carica Google Identity Services dinamicamente
 (function() {
@@ -6817,6 +6868,7 @@ try { localStorage.removeItem('pm_api_key'); } catch(e) {}   // categorizzazione
 renderAll();
 // Sessione Drive ancora valida (dura circa un'ora): si riprende e si sincronizza subito
 if(_gdriveRipristina()) gdriveSincronizza().catch(e => console.warn(e));
+else accessoApri();
 renderGdriveStatus();
 </script>
 </body>
