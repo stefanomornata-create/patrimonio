@@ -1234,7 +1234,7 @@ body.acc-aperto { overflow: hidden; }
     <div class="form-row">
       <div class="form-group">
         <label class="form-label" for="m-saldo">Saldo verificato (€)</label>
-        <input class="form-input" id="m-saldo" type="number" step="0.01" inputmode="decimal" placeholder="0,00" />
+        <input class="form-input" id="m-saldo" type="number" step="0.01" inputmode="decimal" placeholder="0,00" oninput="contoSaldoCambiato()" />
       </div>
       <div class="form-group">
         <label class="form-label" for="m-saldo-data">Alla data</label>
@@ -1897,7 +1897,12 @@ function normalizzaConti() {
 // ─── Doppioni (stesso conto, data, importo; descrizione una prefisso
 //     dell'altra, es. export BBVA CSV ed Excel) ───────────────────
 function _descBase(d) { return _normDesc(String(d || '').split('|')[0]); }
+// Numero di riferimento dell'addebito (BBVA: «N 2026310001254316», «Nº …»): resta uguale
+// anche quando la banca cambia la descrizione tra un estratto e l'altro
+function _rifBanca(d) { const m = _normDesc(d).match(/(?:^|[^a-z])n[º°]?\s*(\d{12,})/); return m ? m[1] : null; }
 function _descSimili(a, b) {
+  const ra = _rifBanca(a), rb = _rifBanca(b);
+  if(ra && rb) return ra === rb;
   const x = _descBase(a), y = _descBase(b);
   if(x.length < 4 || y.length < 4) return x === y;
   return x.startsWith(y) || y.startsWith(x);
@@ -2097,6 +2102,22 @@ const MIGRAZIONI_UNA_TANTUM = [
         if(b.anni[2027] && b.anni[2027].righe && !b.anni[2027].righe.pac_tr) { b.anni[2027].righe.pac_tr = { importo: 50 }; n++; }
         if(n) b.aggiornato = new Date().toISOString();
       }
+      return n;
+  }},
+  // BBVA ha cambiato le descrizioni degli addebiti («Pagamento debito diretto sepa» →
+  // «Addebito az fund tbd1»): gli stessi movimenti erano entrati due volte
+  { id: 'f12_doppioni_rif_banca', run: rimuoviDoppioniFormato },
+  // Saldi verificati salvati con la data vecchia (il campo data restava quella precedente):
+  // si correggono solo se il conto ha ancora quei valori
+  { id: 'f12_saldi_verificati', run() {
+      let n = 0;
+      const conto = id => (state.accounts || []).find(a => a.id === id);
+      const tr = conto('c_traderepublic');
+      if(tr && tr.saldoVerificato === 9687.48 && tr.dataVerifica === '2026-10-19') {
+        tr.saldoVerificato = 9385.73; tr.dataVerifica = '2026-12-17'; tr.verificaTs = Date.now(); tr.verificaFonte = 'manuale'; n++;
+      }
+      const ct = conto('c_contanti');
+      if(ct && ct.saldoVerificato === 659.9 && ct.dataVerifica === '2026-10-19') { ct.dataVerifica = '2026-12-11'; n++; }
       return n;
   }},
   { id: 'f1_varie', run() {
@@ -5284,10 +5305,11 @@ function openModalConto(idx) {
     document.getElementById('m-iban').value = a.iban || '';
     document.getElementById('m-saldo').value = a.saldoVerificato != null ? a.saldoVerificato : (a.saldo || '');
     document.getElementById('m-saldo-data').value = a.dataVerifica || _oggiYMD();
+    _contoOrig = { data: a.dataVerifica || null };
     const I = _saldiInfo[a.banca] || { mov: 0, n: 0 };
     document.getElementById('m-avviso').style.display = a.verificaStimata ? '' : 'none';
     const fonte = a.verificaStimata ? 'Saldo ereditato dalla versione precedente, da verificare.' : a.verificaFonte === 'file' ? `Verificato il ${fmtDate(a.dataVerifica + 'T00:00:00Z')} dal file della banca.` : `Verificato il ${fmtDate(a.dataVerifica + 'T00:00:00Z')}.`;
-    document.getElementById('m-saldo-info').innerHTML = `${fonte} ${I.n ? `Dopo: ${I.n} moviment${I.n === 1 ? 'o' : 'i'}, ${I.mov >= 0 ? '+ ' : '− '}${fmt(Math.abs(I.mov))}.` : 'Nessun movimento dopo.'} Saldo calcolato oggi <strong>${fmt(a.saldo || 0)}</strong>.`;
+    document.getElementById('m-saldo-info').innerHTML = `${fonte} ${I.n ? `Dopo: ${I.n} moviment${I.n === 1 ? 'o' : 'i'}, ${I.mov >= 0 ? '+ ' : '− '}${fmt(Math.abs(I.mov))}.` : 'Nessun movimento dopo.'} Saldo calcolato oggi <strong>${fmt(a.saldo || 0)}</strong>. Se cambi il saldo, la data passa a oggi (puoi correggerla).`;
     document.getElementById('m-tipo').value = a.isPortafoglio ? 'portafoglio' : a.isSalvadanaio ? 'salvadanaio' : a.isSalvadanaioVirtuale ? 'virtuale' : a.isPaypal ? 'paypal' : 'banca';
     const nMov = state.transactions.filter(t => t.conto === a.banca).length;
     const bm = document.getElementById('m-elimina-mov'); bm.textContent = `Elimina i ${nMov} movimenti del conto`; bm.style.display = nMov ? '' : 'none';
@@ -5297,6 +5319,7 @@ function openModalConto(idx) {
     document.getElementById('m-iban').value = '';
     document.getElementById('m-saldo').value = '';
     document.getElementById('m-saldo-data').value = _oggiYMD();
+    _contoOrig = null;
     document.getElementById('m-avviso').style.display = 'none';
     document.getElementById('m-saldo-info').textContent = 'Inserisci il saldo letto dalla banca e la data a cui si riferisce: da lì in poi l\'app lo aggiorna con i movimenti.';
     document.getElementById('m-tipo').value = 'banca';
@@ -5304,6 +5327,14 @@ function openModalConto(idx) {
   }
   buildSwatches();
   modal.classList.add('open');
+}
+// Cambiando il saldo verificato senza toccare la data, la data diventa oggi:
+// lasciare quella vecchia farebbe contare due volte i movimenti successivi
+let _contoOrig = null;
+function contoSaldoCambiato() {
+  if(!_contoOrig) return;
+  const fd = document.getElementById('m-saldo-data');
+  if(fd.value === _contoOrig.data) { fd.value = _oggiYMD(); _contoOrig.data = null; }
 }
 function closeModalConto() {
   document.getElementById('modal-conto').classList.remove('open');
