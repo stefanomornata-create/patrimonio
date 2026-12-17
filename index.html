@@ -764,7 +764,7 @@ body { font-size: 15px; -webkit-font-smoothing: antialiased; }
 .anno-nav strong { width: 52px; text-align: center; font-size: 15px; }
 .and-leg { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--text-muted); margin-bottom: 10px; }
 .and-leg i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: 3px; }
-.and-inner { position: relative; height: 260px; min-width: 0 !important; }
+.and-inner { position: relative; height: 200px; min-width: 0 !important; }
 .spese-wrap { display: grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1fr); gap: 0 var(--gap); align-items: start; }
 .sp-cat { border-top: 1px solid rgba(0,0,0,0.06); }
 .sp-cat:first-child { border-top: none; }
@@ -784,7 +784,7 @@ body { font-size: 15px; -webkit-font-smoothing: antialiased; }
 @media (max-width: 900px) {
   .spese-wrap { display: flex; flex-direction: column; align-items: stretch; }
   .spese-leg .leg-p { display: none; }
-  .and-inner { height: 190px; }
+  .and-inner { height: 140px; }
 }
 /* Movimenti */
 .tx-barra { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
@@ -1114,6 +1114,13 @@ body.acc-aperto { overflow: hidden; }
     <div class="and-leg" id="and-tot"></div>
     <div class="and-inner"><canvas id="chart-mensile" role="img" aria-label="Andamento mensile di entrate e uscite nell'anno"></canvas></div>
     <div class="riga-sotto" id="and-saldo" style="margin-top:8px;"></div>
+  </section>
+  <section class="card" id="card-rispetto" style="display:none;">
+    <h2 class="card-title">Rispetto del budget</h2>
+    <div class="and-leg" id="rb-tot"></div>
+    <div class="and-inner"><canvas id="chart-rispetto" role="img" aria-label="Entrate e uscite col budget mese per mese: le scadenze contano con la quota mensile del fondo"></canvas></div>
+    <div class="riga-sotto" id="rb-saldo" style="margin-top:8px;"></div>
+    <div class="riga-sotto" style="margin-top:4px;font-size:12px;color:var(--text-faint);">Uscite col budget = quote ai fondi + spese a budget + quote dei progetti + extra: le scadenze contano con la quota mensile del fondo.</div>
   </section>
   <div class="spese-wrap">
     <section class="card">
@@ -2984,7 +2991,62 @@ function renderAndamento() {
       { label: 'Entrate', data: ent, borderColor: '#2c5f2e', backgroundColor: 'rgba(44,95,46,.05)', fill: true, tension: .3, cubicInterpolationMode: 'monotone', pointRadius: stretto ? 0 : 3, pointHoverRadius: 5, pointBackgroundColor: '#2c5f2e', borderWidth: 2.2, spanGaps: false }
     ] },
     options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: ctx => ctx.dataset.label + ': ' + fmt(ctx.parsed.y) } } },
-      scales: { x: { grid: { display: false }, ticks: { color: '#6b6b67', font: { size: stretto ? 10 : 12 }, maxRotation: 0, autoSkip: false } }, y: { min: 0, grid: { color: 'rgba(0,0,0,.05)' }, ticks: { color: '#9e9e9a', font: { size: 11 }, callback: v => fmtNum(v, 0) } } } }
+      scales: { x: { grid: { display: false }, ticks: { color: '#6b6b67', font: { size: stretto ? 10 : 12 }, maxRotation: 0, autoSkip: false } }, y: { min: 0, grid: { color: 'rgba(0,0,0,.05)' }, ticks: { color: '#9e9e9a', font: { size: 11 }, maxTicksLimit: 5, callback: v => fmtNum(v, 0) } } } }
+  });
+  renderRispettoBudget(Y, etichette, stretto);
+}
+
+// Scala regolare per un asse: passi tondi, 3-4 righe
+function _scalaTonda(vals) {
+  const v = vals.filter(x => x != null && isFinite(x)); if(!v.length) return null;
+  let lo = Math.min(...v), hi = Math.max(...v);
+  if(hi - lo < 1) { lo -= 100; hi += 100; }
+  const passi = [50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000];
+  const step = passi.find(p => (Math.ceil(hi / p) - Math.floor(lo / p)) <= 4) || passi[passi.length - 1];
+  return { min: Math.floor(lo / step) * step, max: Math.ceil(hi / step) * step, step };
+}
+
+// Analisi spese → «Rispetto del budget»: entrate e uscite come le vede il
+// budget (quote ai fondi al posto dei pagamenti delle scadenze), dai dati
+// di margCalcola. Area verde = avanzo, rossa = sforamento del mese.
+function renderRispettoBudget(Y, etichette, stretto) {
+  const card = document.getElementById('card-rispetto'); if(!card) return;
+  let M = null; try { M = margCalcola(); } catch(e) { console.error(e); }
+  const mesi = M ? M.mesi.filter(r => r.anno === Y && r.stato !== 'futuro') : [];
+  if(!mesi.length) { card.style.display = 'none'; const c = document.getElementById('chart-rispetto'); const old = c && Chart.getChart(c); if(old) old.destroy(); return; }
+  card.style.display = '';
+  const ent = Array(12).fill(null), usc = Array(12).fill(null), det = Array(12).fill(null);
+  mesi.forEach(r => {
+    const spese = r.eff || 0, prog = r.progetti || 0, extra = r.extra || 0, fondi = r.fondi || 0;
+    ent[r.m] = r.entr || 0;
+    usc[r.m] = fondi + spese + prog + extra;
+    det[r.m] = { fondi, spese, prog, extra, corso: r.stato === 'corso' };
+  });
+  const sE = _sum(ent.map(x => x || 0)), sU = _sum(usc.map(x => x || 0)), saldo = sE - sU;
+  const chiusi = mesi.filter(r => r.stato === 'chiuso'), ok = chiusi.filter(r => ent[r.m] - usc[r.m] >= -0.005).length;
+  document.getElementById('rb-tot').innerHTML = `<span><i style="background:#2c5f2e;"></i>Entrate ${_eur0(sE)}</span><span><i style="background:var(--blu);"></i>Uscite col budget ${_eur0(sU)}</span>`;
+  document.getElementById('rb-saldo').innerHTML = `${saldo >= 0 ? 'Avanzo' : 'Sforamento'} dell'anno: <strong style="color:${saldo >= 0 ? 'var(--accent)' : 'var(--rosso)'};">${saldo >= 0 ? '+ ' : '− '}${_eur0(Math.abs(saldo))}</strong>`
+    + (chiusi.length ? ` · ${ok} ${ok === 1 ? 'mese' : 'mesi'} su ${chiusi.length} nel budget` : '');
+  const sc = _scalaTonda(ent.concat(usc));
+  const ultimo = mesi[mesi.length - 1].m;
+  const corso = mesi.some(r => r.stato === 'corso');
+  const pr = c => ({ borderColor: c, pointBackgroundColor: ctx => (corso && ctx.dataIndex === ultimo) ? '#fff' : c, pointBorderColor: c, pointBorderWidth: 2,
+    pointRadius: ctx => (corso && ctx.dataIndex === ultimo) ? 4 : (stretto ? 0 : 3), pointHoverRadius: 5, borderWidth: 2.2, tension: .3, cubicInterpolationMode: 'monotone', spanGaps: false });
+  mkChart('chart-rispetto', {
+    type: 'line',
+    data: { labels: etichette, datasets: [
+      Object.assign({ label: 'Entrate', data: ent, fill: { target: 1, above: 'rgba(44,95,46,.16)', below: 'rgba(192,57,43,.22)' } }, pr('#2c5f2e')),
+      Object.assign({ label: 'Uscite col budget', data: usc, fill: false }, pr('#3d6a96'))
+    ] },
+    options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { display: false }, tooltip: { filter: c => c.raw != null, callbacks: {
+        title: c => _maiu(MESI_LUNGHI[c[0].dataIndex]) + (det[c[0].dataIndex] && det[c[0].dataIndex].corso ? ' (in corso)' : ''),
+        label: c => c.dataset.label + ': ' + fmt(c.raw),
+        afterBody: c => { const i = c[0].dataIndex, d = det[i]; if(!d) return [];
+          const r = ['fondi ' + fmt(d.fondi) + ' · spese ' + fmt(d.spese) + (d.prog ? ' · progetti ' + fmt(d.prog) : '') + ' · extra ' + fmt(d.extra)];
+          const diff = ent[i] - usc[i]; r.push((diff >= 0 ? 'Avanzo ' : 'Sforamento ') + fmt(Math.abs(diff))); return r; } } } },
+      scales: { x: { grid: { display: false }, ticks: { color: '#6b6b67', font: { size: stretto ? 10 : 12 }, maxRotation: 0, autoSkip: false } },
+        y: Object.assign({ grid: { color: 'rgba(0,0,0,.05)' }, border: { display: false } }, sc ? { min: sc.min, max: sc.max } : {}, { ticks: Object.assign({ color: '#9e9e9a', font: { size: 11 }, callback: v => fmtNum(v, 0) }, sc ? { stepSize: sc.step } : {}) }) } }
   });
 }
 
