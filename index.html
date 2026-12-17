@@ -1821,7 +1821,7 @@ function trStrumento(desc) {
 function trDescrizioneSpeciale(tipoOp, desc, nome, importo, dataStr) {
   const d = String(desc || '').trim();
   if(tipoOp === 'BENEFITS_SAVEBACK' || /^cash reward allocation\b/i.test(d))
-    return { desc: 'Saveback (1% spese carta)', categoria: 'Entrate' };
+    return { desc: 'Saveback (1% spese carta)', categoria: 'Investimenti' };   // reinvestito il giorno dopo: si compensa con l'acquisto
   if((tipoOp === 'BUY' || !tipoOp) && /^savings plan execution\b/i.test(d)) {
     const anno = parseInt(String(dataStr || '').substring(0, 4), 10);
     const pac = Math.abs(Math.abs(+importo || 0) - trImportoPac(anno)) < 0.005;
@@ -2118,6 +2118,24 @@ const MIGRAZIONI_UNA_TANTUM = [
       }
       const ct = conto('c_contanti');
       if(ct && ct.saldoVerificato === 659.9 && ct.dataVerifica === '2026-10-19') { ct.dataVerifica = '2026-12-11'; n++; }
+      return n;
+  }},
+  // Giroconti verso Revolut («Pagamento da STEFANO MORNATA») erano classificati come entrate;
+  // saveback Trade Republic in Investimenti (si compensa con il reinvestimento);
+  // rimborso di Sheida del 12/12/2026 per la lettera d'invito pagata in contanti: per conto terzi
+  { id: 'f13_margine_correzioni', run() {
+      let n = 0;
+      state.transactions.forEach(tx => {
+        const d = _normDesc(tx.descrizione);
+        if(/^pagamento da (stefano mornata|mornata stefano)\b/.test(d) && tx.categoria === 'Entrate') {
+          tx.categoria = 'Giroconto'; delete tx.voce; delete tx.voceManuale; delete tx.ripartizione; n++;
+        } else if(d.startsWith('saveback (1% spese carta)') && tx.categoria === 'Entrate') {
+          tx.categoria = 'Investimenti'; delete tx.voce; delete tx.voceManuale; n++;
+        } else if(String(tx.data || '').startsWith('2026-12-12') && tx.tipo === 'entrata' && Math.abs(tx.importo - 50) < 0.005 &&
+                  /sheida/.test(d) && tx.categoria === 'Entrate') {
+          tx.categoria = 'Per conto terzi'; delete tx.voce; delete tx.voceManuale; delete tx.daFattura; n++;
+        }
+      });
       return n;
   }},
   { id: 'f1_varie', run() {
@@ -2760,9 +2778,12 @@ function crHtml() {
     const tb = a => _sum(a.map(x => x.b)), tr = a => _sum(a.map(x => x.r));
     const righe = [];
     const eB = C.tot.entrate[m], eR = X.entrate[m];
-    let eNota = eR >= eB - 0.5 ? 'Tutte incassate' : `Mancano ${_eur0(eB - eR)}`, eCol = eR >= eB - 0.5 ? 'var(--accent)' : 'var(--text-muted)';
+    // incassate o no si giudica solo sulle entrate con voce: un'entrata occasionale non copre una fattura mancante
+    const eV = _sum(C.voci.filter(r => r.voce.gruppo === 'entrate').map(r => (R[r.voce.id] || _z12())[m])), eAltre = eR - eV;
+    let eNota = eV >= eB - 0.5 ? 'Tutte incassate' : `Mancano ${_eur0(eB - eV)}`, eCol = eV >= eB - 0.5 ? 'var(--accent)' : 'var(--text-muted)';
     if(c.ritardo.length) { eNota = c.ritardo.map(e => `${e.nome} ${_eur0(e.importo)} non ancora arrivata (attesa entro il ${e.entro})`).join(' · '); eCol = 'var(--arancio)'; }
     else if(c.attese.length) eNota = 'In arrivo: ' + c.attese.map(e => `${e.nome} ${_eur0(e.importo)}, di solito entro il ${e.entro}`).join(' · ');
+    if(eAltre > 0.5) eNota += ` · di cui ${_eur0(eAltre)} fuori budget`;
     righe.push({ nome: 'Entrate', r: eR, b: eB, col: 'var(--accent)', nota: eNota, notaCol: eCol });
     if(ric.length) {
       const manc = ric.filter(x => x.b - x.r > 0.5).map(x => x.nome);
@@ -5670,6 +5691,7 @@ function parseCSV(text, filename) {
     const trITax  = cols.indexOf('tax');
     const trIFee  = cols.indexOf('fee');
     const trICp   = cols.indexOf('counterparty_name');
+    const trIMcc  = cols.indexOf('mcc_code');
 
     for(let i=1; i<lines.length; i++) {
       const cells = splitCSVLine(lines[i], sep);
@@ -5717,6 +5739,9 @@ function parseCSV(text, filename) {
         categoria = 'Giroconto';
       } else if(tipoOp.includes('FEE')) {
         categoria = 'Commissioni';
+      } else if(tipoOp === 'CARD_TRANSACTION' && trIMcc >= 0 && cleanVal(cells[trIMcc]||'') === '6011') {
+        // codice esercente 6011 = prelievo di contanti allo sportello (il lato portafoglio si registra con «+»)
+        categoria = 'Giroconto';
       } else if(tipoOp === 'CARD_TRANSACTION') {
         categoria = guessCat(desc, '', '');
       } else if(tipoOp.includes('DIRECT_DEBIT')) {
@@ -6165,7 +6190,8 @@ function guessCat(desc, tipoOp, prodotto) {
     // Entrate
     'pagamento da parte di marcella migliorini':  'Entrate',
     'pagamento da parte di sheida mohammadzadeh': 'Entrate',
-    'pagamento da stefano mornata':               'Entrate',
+    'pagamento da stefano mornata':               'Giroconto',   // Revolut: bonifico da un conto proprio
+    'pagamento da mornata stefano':               'Giroconto',
     'recognita':                                  'Entrate',
     'bonifico ricevuto':                          'Entrate',
     'cashback':                                   'Entrate',
