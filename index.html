@@ -2138,6 +2138,17 @@ const MIGRAZIONI_UNA_TANTUM = [
       });
       return n;
   }},
+  // 1.000 ricevuti da Marcella l'8/12/2026 e subito investiti nell'ETF: Investimenti come l'acquisto
+  { id: 'f14_marcella_etf', run() {
+      let n = 0;
+      state.transactions.forEach(tx => {
+        if(String(tx.data || '').startsWith('2026-12-08') && tx.tipo === 'entrata' && Math.abs(tx.importo - 1000) < 0.005 &&
+           /marcella migliorini/.test(_normDesc(tx.descrizione)) && tx.categoria === 'Entrate') {
+          tx.categoria = 'Investimenti'; delete tx.voce; delete tx.voceManuale; n++;
+        }
+      });
+      return n;
+  }},
   { id: 'f1_varie', run() {
       let n = 0;
       state.transactions.forEach(tx => {
