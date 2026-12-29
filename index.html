@@ -1322,7 +1322,7 @@ body.acc-aperto { overflow: hidden; }
         <select class="form-input" id="etx-voce" onchange="etxVoceCambiata()"></select>
       </div>
     </div>
-    <div style="margin:-6px 0 12px;"><a href="#" id="etx-rip-toggle" class="link" onclick="etxToggleRip();return false;">Dividi tra più voci o per conto terzi</a></div>
+    <div style="margin:-6px 0 12px;"><a href="#" id="etx-rip-toggle" class="link" onclick="etxToggleRip();return false;">Dividi l'importo</a></div>
     <div id="etx-rip" style="display:none;margin-bottom:12px;"></div>
     <div class="form-group" id="etx-prog-group">
       <label class="form-label" for="etx-prog">Progetto</label>
@@ -5157,6 +5157,7 @@ function etxAggiornaFattura() {
 }
 // Stacca da un movimento la parte pagata o incassata per conto terzi: diventa un movimento
 // a sé nella categoria «Per conto terzi» (stessa data e stesso conto, la somma non cambia).
+// Usata dalla migrazione f15; la finestra del movimento usa txStacca.
 function txDividiTerzi(tx, importo) {
   const p = Object.assign({}, tx, { importo: _r2(importo), categoria: 'Per conto terzi', descrizione: 'Per conto terzi: ' + (tx.descrizione || '') });
   ['voce', 'voceManuale', 'ripartizione', 'daFattura', 'progetto', 'carico', 'vistoVoce'].forEach(k => delete p[k]);
@@ -5165,14 +5166,26 @@ function txDividiTerzi(tx, importo) {
   state.transactions.splice(state.transactions.indexOf(tx) + 1, 0, p);
   return p;
 }
-// Stacca da un movimento la parte di una voce di budget: diventa un movimento a sé nella categoria
-// della voce, mentre il resto rimane nella sua categoria senza voce (es. liquido lenti in un ordine Amazon).
-function txStaccaVoce(tx, voceId, importo) {
-  const v = vocePerId(voceId); if(!v) return null;
-  const p = Object.assign({}, tx, { importo: _r2(importo), categoria: v.categoria, voce: v.id, voceManuale: true, descrizione: v.nome + ': ' + (tx.descrizione || '') });
-  ['ripartizione', 'progetto', 'vistoVoce'].forEach(k => delete p[k]);
-  p.mod = (+tx.mod || 0) + 1;
-  tx.importo = _r2(tx.importo - importo);
+// ── «Dividi l'importo» ──
+// Ogni riga ha una destinazione: 'cat:<categoria>' oppure l'id di una voce di budget.
+// La prima riga resta nel movimento originale, le altre diventano movimenti a sé con la stessa data
+// e lo stesso conto. Solo voci della stessa categoria (es. Cassa) = ripartizione nello stesso movimento.
+function ripDest(x) {
+  if(String(x).startsWith('cat:')) return { cat: x.substring(4), voce: null, nome: x.substring(4) };
+  const v = vocePerId(x); return v ? { cat: v.categoria, voce: v.id, nome: v.nome } : null;
+}
+function ripApplica(tx, d) {
+  delete tx.ripartizione;
+  if(d.voce) { tx.categoria = d.cat; tx.voce = d.voce; tx.voceManuale = true; return; }
+  if(tx.categoria === d.cat && tx.voceManuale && !tx.voce) return;   // «Nessuna voce» già scelta a mano
+  tx.categoria = d.cat; delete tx.voce; delete tx.voceManuale; assegnaVoceAuto(tx);
+}
+function txStacca(tx, dest, importo) {
+  const d = ripDest(dest); if(!d) return null;
+  const p = Object.assign({}, tx, { importo: _r2(importo), descrizione: d.nome + ': ' + (tx.descrizione || '') });
+  ['voce', 'voceManuale', 'ripartizione', 'progetto', 'vistoVoce'].forEach(k => delete p[k]);
+  if(d.cat !== 'Entrate') delete p.daFattura;
+  ripApplica(p, d);
   state.transactions.splice(state.transactions.indexOf(tx) + 1, 0, p);
   return p;
 }
@@ -5180,15 +5193,29 @@ function etxToggleRip() {
   const rip = document.getElementById('etx-rip');
   if(rip.style.display === 'none') {
     rip.style.display = 'block';
-    if(!rip.querySelector('.etx-rip-riga')) { etxAggiungiRiga('', ''); etxAggiungiRiga('', ''); }
+    if(!rip.querySelector('.etx-rip-riga')) {
+      // La prima riga parte dal movimento com'è e si riduce da sola mentre si compilano le altre
+      const tx = state.transactions[_etxTrova()] || {}, vs = document.getElementById('etx-voce').value;
+      const v = vs === '' ? voceAutomatica({ ...tx, categoria: document.getElementById('etx-cat').value }) : vs === '__none__' ? '' : vs;
+      etxAggiungiRiga(v || 'cat:' + document.getElementById('etx-cat').value, document.getElementById('etx-importo').value);
+      rip.querySelector('.etx-rip-riga input').dataset.auto = '1';
+      etxAggiungiRiga('', '');
+    }
     etxAggiornaTotRip();
   } else { rip.style.display = 'none'; rip.innerHTML = ''; }
   etxAggiornaToggleRip();
 }
 function etxAggiornaToggleRip() {
   const aperta = document.getElementById('etx-rip').style.display !== 'none';
-  document.getElementById('etx-rip-toggle').textContent = aperta ? 'Annulla ripartizione' : 'Dividi tra più voci o per conto terzi';
+  document.getElementById('etx-rip-toggle').textContent = aperta ? 'Annulla la divisione' : 'Dividi l\'importo';
+  document.getElementById('etx-cat').disabled = aperta;
   document.getElementById('etx-voce').disabled = aperta;
+}
+function _opzioniRip(sel) {
+  const cur = document.getElementById('etx-cat').value;
+  const cats = ALL_CATS.filter(c => c === cur || 'cat:' + c === sel || !['Giroconto', 'Da classificare'].includes(c));
+  return `<optgroup label="Categorie">${cats.map(c => `<option value="cat:${c}"${'cat:' + c === sel ? ' selected' : ''}>${catEmoji(c)} ${c}</option>`).join('')}</optgroup>` +
+    _opzioniVoci(sel).replace(/<optgroup label="/g, '<optgroup label="Voci di budget · ');
 }
 function etxAggiungiRiga(voce, importo) {
   const rip = document.getElementById('etx-rip');
@@ -5196,8 +5223,8 @@ function etxAggiungiRiga(voce, importo) {
   const riga = document.createElement('div');
   riga.className = 'etx-rip-riga';
   riga.style.cssText = 'display:flex;gap:6px;margin-bottom:6px;align-items:center;';
-  riga.innerHTML = `<select class="form-input" style="flex:1;min-width:0;"><option value="">Scegli voce…</option><option value="__terzi__">🤝 Per conto terzi</option><option value="__none__">Nessuna voce (resta nella categoria)</option>${_opzioniVoci(voce)}</select>
-    <input type="number" class="form-input" step="0.01" min="0" placeholder="0.00" value="${importo===''||importo==null?'':importo}" style="width:100px;" oninput="etxAggiornaTotRip()" />
+  riga.innerHTML = `<select class="form-input" style="flex:1;min-width:0;"><option value="">Scegli…</option>${_opzioniRip(voce)}</select>
+    <input type="number" class="form-input" step="0.01" min="0" placeholder="0.00" value="${importo===''||importo==null?'':importo}" style="width:100px;" oninput="delete this.dataset.auto;etxAggiornaTotRip()" />
     <span style="cursor:pointer;opacity:.6;padding:0 4px;" title="Rimuovi riga" onclick="this.parentNode.remove();etxAggiornaTotRip()">✕</span>`;
   if(!tot) {
     tot = document.createElement('div');
@@ -5217,10 +5244,12 @@ function etxAggiornaTotRip() {
   const tot = document.querySelector('#etx-rip .etx-rip-tot');
   if(!tot) return;
   const imp = parseFloat(document.getElementById('etx-importo').value) || 0;
+  const campi = [...document.querySelectorAll('#etx-rip .etx-rip-riga input')], auto = campi.find(c => c.dataset.auto);
+  if(auto) auto.value = _r2(Math.max(0, imp - _sum(campi.filter(c => c !== auto).map(c => parseFloat(c.value) || 0))));
   const somma = etxLeggiRip().reduce((s,r) => s + r.importo, 0);
   const ok = Math.abs(somma - imp) < 0.01;
-  tot.innerHTML = `<a href="#" onclick="etxAggiungiRiga('','');etxAggiornaTotRip();return false;" style="color:var(--accent);">+ aggiungi voce</a>
-    <span style="color:${ok?'var(--accent)':'var(--danger)'};">Ripartiti ${fmt(somma)} su ${fmt(imp)}</span>`;
+  tot.innerHTML = `<a href="#" onclick="etxAggiungiRiga('','');etxAggiornaTotRip();return false;" style="color:var(--accent);">+ aggiungi riga</a>
+    <span style="color:${ok?'var(--accent)':'var(--danger)'};">Divisi ${fmt(somma)} su ${fmt(imp)}</span>`;
 }
 
 function saveTxEdit() {
@@ -5236,21 +5265,20 @@ function saveTxEdit() {
   let nuovaCat = document.getElementById('etx-cat').value;
   const voceSel = document.getElementById('etx-voce').value;
   const ripAttiva = document.getElementById('etx-rip').style.display !== 'none';
-  const righeTutte = ripAttiva ? etxLeggiRip() : [];
-  const righe = righeTutte.filter(r => r.voce !== '__terzi__');
-  const terzi = _r2(_sum(righeTutte.filter(r => r.voce === '__terzi__').map(r => r.importo)));
+  // Righe con la stessa destinazione sommate
+  const righe = [];
+  if(ripAttiva) etxLeggiRip().forEach(x => { const g = righe.find(y => y.voce === x.voce); if(g) g.importo = _r2(g.importo + x.importo); else righe.push({ voce: x.voce, importo: _r2(x.importo) }); });
+  const classica = righe.every(x => !x.voce.startsWith('cat:')) && new Set(righe.map(x => (ripDest(x.voce) || {}).cat)).size === 1;
   const impFinale = (!isNaN(nuovoImporto) && nuovoImporto > 0) ? nuovoImporto : tx.importo;
 
   // Validazione ripartizione prima di modificare qualsiasi dato
   if(ripAttiva) {
-    if(righeTutte.length < 2) { alert('Per dividere servono almeno due righe con un importo.'); return; }
-    if(!righe.length) { alert('Se è tutto per conto terzi basta scegliere la categoria «Per conto terzi».'); return; }
-    if(!terzi && righe.every(r => r.voce === '__none__')) { alert('Indica almeno una voce di budget o la parte per conto terzi.'); return; }
-    const somma = righeTutte.reduce((s,r) => s + r.importo, 0);
+    const somma = _sum(righe.map(x => x.importo));
     if(Math.abs(somma - impFinale) >= 0.01) {
-      alert(`La ripartizione (${fmt(somma)}) non corrisponde all'importo della transazione (${fmt(impFinale)}).`);
+      alert(`Le righe fanno ${fmt(somma)}, ma l'importo del movimento è ${fmt(impFinale)}.`);
       return;
     }
+    if(righe.length < 2) { alert('Per dividere servono almeno due righe diverse, ognuna con un importo.'); return; }
   }
 
   const chiavePrima = txChiave(tx);
@@ -5258,21 +5286,11 @@ function saveTxEdit() {
   tx.importo = impFinale;
   if(nuovaDesc) tx.descrizione = nuovaDesc;
   tx.tipo = nuovoTipo;
-  if(terzi > 0) txDividiTerzi(tx, terzi);
-  // Voci + «Nessuna voce»: ogni voce diventa un movimento a sé, il resto rimane qui
-  if(righe.some(r => r.voce === '__none__')) {
-    const perVoce = {};
-    righe.filter(r => r.voce !== '__none__').forEach(r => { perVoce[r.voce] = (perVoce[r.voce] || 0) + r.importo; });
-    Object.keys(perVoce).forEach(id => txStaccaVoce(tx, id, perVoce[id]));
-    righe.splice(0, righe.length, { voce: '__none__', importo: tx.importo });
-  }
 
   // Voce di budget
-  if(ripAttiva && righe.length === 1) {
-    delete tx.ripartizione; tx.voceManuale = true;
-    const v = righe[0].voce === '__none__' ? null : vocePerId(righe[0].voce);
-    if(v) { tx.voce = v.id; tx.categoria = v.categoria; }
-    else { delete tx.voce; if(nuovaCat) tx.categoria = nuovaCat; }
+  if(ripAttiva && !classica) {
+    tx.importo = righe[0].importo;   // le altre righe si staccano in fondo, quando il movimento è completo
+    ripApplica(tx, ripDest(righe[0].voce));
   } else if(ripAttiva) {
     tx.ripartizione = righe.map(r => ({voce: r.voce, importo: Math.round(r.importo*100)/100}));
     tx.voceManuale = true;
@@ -5304,6 +5322,7 @@ function saveTxEdit() {
   if(tx.tipo !== 'entrata') delete tx.daFattura;
   else if(_etxFattToccato) tx.daFattura = document.getElementById('etx-fattura').checked;
   tx.esclusa = document.getElementById('etx-esclusa').checked;
+  if(ripAttiva && !classica) righe.slice(1).reverse().forEach(x => txStacca(tx, x.voce, x.importo));
 
   etxChiudi();
   save();
