@@ -1170,8 +1170,9 @@ body.acc-aperto { overflow: hidden; }
     <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#2c5f2e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
     <div class="upload-zone-title">File CSV o Excel</div>
     <div class="upload-zone-sub">Trascina qui il file o sceglilo dal dispositivo</div>
-    <label class="btn btn-primary upload-btn-trigger">Scegli il file<input type="file" accept=".xlsx,.xls,.csv" style="display:none;" onchange="handleFile(this,'excel')"></label>
+    <label class="btn btn-primary upload-btn-trigger">Scegli il file<input type="file" accept=".xlsx,.xls,.csv,text/csv,text/comma-separated-values,application/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="display:none;" onchange="handleFile(this,'excel')"></label>
   </div>
+  <div id="carico-report"></div>
   <section class="card" style="margin-top:var(--gap);">
     <h2 class="card-title">File importati</h2>
     <div id="files-container"></div>
@@ -1321,7 +1322,7 @@ body.acc-aperto { overflow: hidden; }
         <select class="form-input" id="etx-voce" onchange="etxVoceCambiata()"></select>
       </div>
     </div>
-    <div style="margin:-6px 0 12px;"><a href="#" id="etx-rip-toggle" class="link" onclick="etxToggleRip();return false;">Ripartisci tra più voci</a></div>
+    <div style="margin:-6px 0 12px;"><a href="#" id="etx-rip-toggle" class="link" onclick="etxToggleRip();return false;">Dividi tra più voci o per conto terzi</a></div>
     <div id="etx-rip" style="display:none;margin-bottom:12px;"></div>
     <div class="form-group" id="etx-prog-group">
       <label class="form-label" for="etx-prog">Progetto</label>
@@ -1384,6 +1385,7 @@ const CAT_COLORS = {
   'Per conto terzi': '#f57c00',
   'Regali/Donazioni': '#e91e8c',
   'Svago/Intrattenimento': '#7b1fa2',
+  'Tecnologia':   '#37474f',
   'Da classificare': '#707070'
 };
 
@@ -1520,7 +1522,11 @@ function renderPCT() {
 
 // ─── Render all ──────────────────────────────────────────────────
 function renderAll() {
-  if(migraCategorie() + saldiMigra() + contiAssegnaId()) save();
+  const nMigr = (state.migrazioni || []).length, nConv = migraCategorie();
+  // Le conversioni una tantum valgono uguali su ogni dispositivo (anche nell'unione): non contano
+  // come modifiche, altrimenti un dispositivo fermo da tempo vincerebbe con dati vecchi
+  if((state.migrazioni || []).length !== nMigr) sincroFotografa();
+  if(nConv + saldiMigra() + contiAssegnaId()) save();
   ricalcolaSaldi();
   try { if(progCongela()) save(); } catch(e) { console.warn(e); }
   renderMetrics();
@@ -1531,6 +1537,7 @@ function renderAll() {
   renderCatList();
   renderTransazioni();
   renderFilesList();
+  renderCarico();
   renderImpostazioni();
   renderCharts();
   renderBudget();
@@ -1667,7 +1674,7 @@ function catEmoji(cat) {
   const map = {
     'Alimentari':'🛒','Ristorazione':'🍽','Trasporti':'🚗','Abbonamenti':'📱',
     'Utenze':'⚡','Salute':'💊','Cura personale':'🛍','Casa':'🏠','Investimenti':'📈',
-    'Entrate':'💰','Tasse/Contributi':'🏛','Viaggi/Vacanze':'✈️','Lavoro':'💼','Commissioni':'🏷','Per conto terzi':'🤝','Regali/Donazioni':'🎁','Svago/Intrattenimento':'🎭','Giroconto':'🔄','Da classificare':'📌'
+    'Entrate':'💰','Tasse/Contributi':'🏛','Viaggi/Vacanze':'✈️','Lavoro':'💼','Commissioni':'🏷','Per conto terzi':'🤝','Regali/Donazioni':'🎁','Svago/Intrattenimento':'🎭','Tecnologia':'💻','Giroconto':'🔄','Da classificare':'📌'
   };
   return map[cat] || '📌';
 }
@@ -1731,10 +1738,10 @@ function migraCategorie() {
 // Regola: {re: 'regex sulla descrizione minuscola', min, max}
 //         {tutta: true} = tutta la categoria (es. Spesa = Alimentari)
 // ═════════════════════════════════════════════════════════════════
-const VOCI_VERSIONE = 3;
+const VOCI_VERSIONE = 4;
 const VOCI_GRUPPI = {
   entrate: 'Entrate', fiscale: 'Imposte e contributi', certe: 'Spese certe',
-  ricorrenti: 'Spese ricorrenti', stime: 'Spese variabili', fondi: 'Salute e regali'
+  ricorrenti: 'Spese ricorrenti', stime: 'Spese variabili', fondi: 'Altri fondi'
 };
 const VOCI_DEFAULT = [
   // Entrate
@@ -1752,7 +1759,7 @@ const VOCI_DEFAULT = [
   {id:'ass_casa_mutuo', nome:'Assicurazione casa mutuo',    categoria:'Casa', gruppo:'certe', regole:[{re:'pol\\.?\\s*0210324|premi assic'}]},
   {id:'tari',           nome:'TARI',                        categoria:'Casa', gruppo:'certe', regole:[{re:'(^|[^a-z])tari([^a-z]|$)|tassa (sui )?rifiuti|tariffa rifiuti'}]},
   {id:'caldaia',        nome:'Manutenzione caldaia',        categoria:'Casa', gruppo:'certe', regole:[{re:'tecno assistenza', max:100}]},
-  {id:'google',         nome:'Google',                      categoria:'Abbonamenti', gruppo:'certe', regole:[{re:'^(?!.*google store).*google'}]},
+  {id:'google',         nome:'Google',                      categoria:'Abbonamenti', gruppo:'certe', regole:[{re:'^(?!.*google (store|play)).*google', min:180, max:280}]},
   {id:'spotify',        nome:'Spotify',                     categoria:'Abbonamenti', gruppo:'certe', regole:[{re:'spotify'}]},
   {id:'anthropic',      nome:'Anthropic Claude',            categoria:'Abbonamenti', gruppo:'certe', regole:[{re:'anthropic'}]},
   {id:'ordine',         nome:'Iscrizione Ordine Commercialisti', categoria:'Lavoro', gruppo:'certe', regole:[]},
@@ -1778,6 +1785,8 @@ const VOCI_DEFAULT = [
   // Fondi senza scadenza fissa
   {id:'fondo_salute',   nome:'Fondo salute',                categoria:'Salute', gruppo:'fondi', regole:[{tutta:true}]},
   {id:'regali',         nome:'Regali',                      categoria:'Regali/Donazioni', gruppo:'fondi', regole:[{tutta:true}]},
+  {id:'abbigliamento',  nome:'Abbigliamento lavoro',        categoria:'Cura personale', gruppo:'fondi', regole:[]},   // solo a mano: gli altri vestiti sono extra
+  {id:'tecnologia',     nome:'Tecnologia',                  categoria:'Tecnologia', gruppo:'fondi', regole:[{tutta:true}]},
   {id:'carburante',     nome:'Carburante',                  categoria:'Trasporti', gruppo:'stime', regole:[{re:'\\bq8\\b|tamoil|\\beni\\d*\\b|agip|\\bshell\\b|\\besso\\b|\\bip\\b|benzin|carburant|rifornim|easy service'}]},
 ];
 
@@ -2060,6 +2069,34 @@ const MIGRAZIONI_UNA_TANTUM = [
       if(!c || c.fondoIniziale == null) return 0;
       c.fondoIniziale = null; state.budget.aggiornato = new Date().toISOString();
       return 1;
+  }},
+  // Budget 2027 (29/12/2026): fondi «Abbigliamento lavoro» e «Tecnologia», fondi al 1° gennaio
+  // automatici (erano stime scritte a mano), condominio 632,06 a rata, ristrutturazione finita;
+  // orologio e auricolari in Tecnologia; bonifico di Sheida diviso tra quota e conto terzi.
+  // Deve dare lo stesso risultato su ogni dispositivo: mod + 1, non l'ora corrente.
+  { id: 'f15_budget_2027', run() {
+      let n = 0;
+      const A = state.budget && state.budget.anni && state.budget.anni[2027];
+      if(A && A.righe) {
+        const R = A.righe;
+        Object.values(R).forEach(c => { if(c && c.fondoIniziale != null) { c.fondoIniziale = null; n++; } });
+        if(R.condominio) (R.condominio.scadenze || []).forEach(x => { if(Math.abs((+x.importo || 0) - 445.71) < 0.005) { x.importo = 632.06; n++; } });
+        if(R.ristrutt_cond) { delete R.ristrutt_cond; n++; }
+        if(!R.abbigliamento) { R.abbigliamento = { quota: 60, tetto: 1100, fondoIniziale: 300 }; n++; }
+        if(!R.tecnologia) { R.tecnologia = { quota: 40, tetto: 1500, fondoIniziale: 500 }; n++; }
+        state.budget.aggiornato = new Date().toISOString();
+      }
+      const e = (t, g, imp) => String(t.data || '').startsWith(g) && Math.abs(t.importo - imp) < 0.005;
+      state.transactions.slice().forEach(tx => {
+        const d = _normDesc(tx.descrizione);
+        if(tx.tipo === 'uscita' && (e(tx, '2026-05-29', 399) || e(tx, '2026-12-12', 149)) && /google/.test(d) && tx.categoria !== 'Tecnologia') {
+          tx.categoria = 'Tecnologia'; delete tx.voce; delete tx.voceManuale; tx.mod = (+tx.mod || 0) + 1; n++;
+        } else if(tx.tipo === 'entrata' && e(tx, '2026-12-26', 440) && /sheida/.test(d) && !tx.ripartizione) {
+          txSegnaEliminate([Object.assign({}, tx)]);
+          txDividiTerzi(tx, 50); tx.mod = (+tx.mod || 0) + 1; n++;
+        }
+      });
+      return n;
   }},
   // Novembre 2026: doppioni rimasti col conto provvisorio dell'import (es. «Trade Republic (1)»)
   { id: 'f7_doppioni_conto_provvisorio', run: rimuoviDoppioniContoProvvisorio },
@@ -2868,6 +2905,10 @@ function crHtml() {
   });
   if(tna.length) todo.push({ n: tna.length, t: 'Tasse o contributi non abbinati a una voce', s: 'pesano sugli extra: abbinali alla voce fiscale', az: `apriTransazioniCat('Tasse/Contributi')` });
   progAttivi().forEach(p => { const P = progPiano(p); if(P.stato === 'scaduto') todo.push({ n: '!', t: `Progetto «${_esc(p.nome)}» oltre la scadenza`, s: 'sposta la data o segnalo come realizzato', az: `crApriBudget('risparmio')` }); });
+  let CD = null; try { CD = caricoDati(); } catch(e) { console.warn(e); }
+  if(CD && CD.dubbi.length) todo.push({ n: CD.dubbi.length, t: CD.dubbi.length === 1 ? 'Voce da controllare' : 'Voci da controllare', s: "dall'ultimo caricamento", az: `go('carica')` });
+  const sotto = budFondiOggi(anno).righe.filter(r => r.saldo < -5);
+  if(sotto.length) todo.push({ n: '!', t: sotto.length === 1 ? 'Un fondo è sotto zero' : `${sotto.length} fondi sono sotto zero`, s: sotto.map(r => `${_esc(r.voce.nome)} − ${_eur0(-r.saldo)}`).join(', ') + ' · la differenza riduce il risparmio libero', az: `crApriBudget('fondi')` });
   if(RS.libero < -0.5) todo.push({ n: '!', t: 'Risparmio libero sotto zero', s: `mancano ${_eur0(-RS.libero)} per coprire fondi, progetti e spese del mese`, az: `crApriBudget('risparmio')` });
   if(todo.length) {
     B += `<section class="card cr-o4"><h2 class="card-title">Da sistemare</h2>${todo.map(x => `<div class="riga cr-todo"><span class="cr-num">${x.ico || x.n}</span>
@@ -2920,7 +2961,7 @@ function margApri() {
   const mp = c.m > 0 ? MESI_LUNGHI[c.m - 1] : 'dicembre', mn = MESI_LUNGHI[(c.m + 1) % 12];
   let conto = r('Entrate incassate', 'solo quelle già arrivate', sg(c.entr, '+'));
   c.attese.forEach(e => { conto += r('Entrate in arrivo', `${_esc(e.nome)}, di solito entro il ${e.entro}`, `<span style="color:var(--accent);">+ ${_eur0(e.importo)}</span>`); });
-  conto += r('Quote dei fondi', 'spese certe, imposte e Cassa, salute, regali', sg(c.fondi, '−'));
+  conto += r('Quote dei fondi', 'spese certe, imposte e Cassa, altri fondi', sg(c.fondi, '−'));
   conto += r('Spese a budget già fatte', 'ricorrenti e variabili', sg(c.eff, '−'));
   conto += r('Spese a budget in arrivo', 'previste e non ancora uscite', sg(c.prog, '−'));
   if(c.progetti > 0.005) conto += r('Quote dei progetti', '', sg(c.progetti, '−'));
@@ -3283,7 +3324,7 @@ function simCreaProgetto() {
 
 // ─── Budget (nuova grafica: Piano · Fondi · Imposte · Risparmio) ─
 const BUD_TAB_ALIAS = { margine: 'piano', riepilogo: 'piano', consuntivo: 'piano', entrate: 'piano', certe: 'piano', ricorrenti: 'piano', stime: 'piano', scadenze: 'fondi', progetti: 'risparmio' };
-const BUD_GRUPPI_PIANO = [['entrate', 'Entrate'], ['fiscale', 'Imposte e Cassa'], ['certe', 'Spese certe'], ['ricorrenti', 'Ricorrenti'], ['stime', 'Variabili'], ['fondi', 'Salute e regali']];
+const BUD_GRUPPI_PIANO = [['entrate', 'Entrate'], ['fiscale', 'Imposte e Cassa'], ['certe', 'Spese certe'], ['ricorrenti', 'Ricorrenti'], ['stime', 'Variabili'], ['fondi', 'Altri fondi']];
 const BUD_CONTROLLI = [
   ['Entrate:', 'aggiorna l\'importo di Recognita e delle altre entrate, se cambiano.'],
   ['Ricorrenti:', 'aumenti (mutuo, Fastweb, Iliad…), voci finite da togliere, voci nuove.'],
@@ -3347,7 +3388,7 @@ function budPianoTesto(r, c, v, anno) {
   if(g === 'ricorrenti') { const imp = _num(c.importo) || 0; const da = c.da == null ? 0 : c.da, a = c.a == null ? 11 : c.a;
     return `${fmtNum(imp, imp % 1 ? 2 : 0)} al mese${da > S || a < 11 ? ` da ${MESI_BREVI[da].toLowerCase()} a ${MESI_BREVI[a].toLowerCase()}` : ''}`; }
   if(g === 'stime') { const media = r ? _sum(r.prev.slice(S)) / mesi : 0; return `circa ${_eur0(media)} al mese${c.profilo === 'stagionale' ? ', stagionale' : ''}`; }
-  if(v.id === 'fondo_salute') return `${_eur0(_num(c.quota) || 0)} al mese${_num(c.tetto) ? ' · tetto ' + _eur0(_num(c.tetto)) : ''}`;
+  if(g === 'fondi' && v.id !== 'regali') return `${_eur0(_num(c.quota) || 0)} al mese${_num(c.tetto) ? ' · tetto ' + _eur0(_num(c.tetto)) : ''}`;
   if(v.id === 'regali') { const n = (c.righe || []).length, tot = _sum((c.righe || []).map(x => _num(x.importo) || 0)); return `${n} ${n === 1 ? 'regalo' : 'regali'} · ${_eur0(tot)} l'anno`; }
   return '';
 }
@@ -3585,7 +3626,7 @@ function budViewPiano(anno) {
         <span class="riga-main"><span class="bud-voce-top"><span class="riga-nome">${_esc(r.voce.nome)}</span><span class="bud-riserva${f.saldo < -0.5 ? ' neg' : ''}">${f.saldo < -0.5 ? '− ' : ''}${_eur0(Math.abs(f.saldo))}</span></span>
           <span class="bud-det">${det}</span>${c.escludi ? '<span class="riga-sotto">esclusa dai calcoli</span>' : ''}</span></button>`;
     });
-    blocchi.fondi = cardApri('bud-g-fondi', 'Salute e regali', `da ${MESI_LUNGHI[S]}`) + (rs.length ? righe : vuoto) + cardChiudi('fondi');
+    blocchi.fondi = cardApri('bud-g-fondi', 'Altri fondi', `da ${MESI_LUNGHI[S]}`) + (rs.length ? righe : vuoto) + cardChiudi('fondi');
   }
 
   return h + `<div class="bud-griglia">${blocchi.entrate}${blocchi.ricorrenti}${blocchi.stime}${blocchi.fiscale}${blocchi.fondi}${blocchi.certe}</div>`;
@@ -3597,7 +3638,7 @@ function budViewFondiTab(anno) {
   const C = budCalcAnno(anno), F = budFondiOggi(anno), o = budOggi(anno), cor = Math.max(0, Math.min(11, o.corrente));
   const tot = _sum(F.righe.map(r => Math.max(0, r.saldo)));
   let sx = `<section class="card bud-sintesi"><h2 class="card-title">Nei fondi oggi</h2><div class="bud-grande" style="color:var(--blu);">${_eur0(tot)}</div>
-    <div class="imp-testo">Soldi già messi da parte per spese certe, imposte e Cassa, salute e regali. Sono sui tuoi conti ma hanno già una destinazione.</div></section>`;
+    <div class="imp-testo">Soldi già messi da parte per spese certe, imposte e Cassa, salute, regali e altri fondi. Sono sui tuoi conti ma hanno già una destinazione.</div></section>`;
   const fondoDi = {}; F.righe.forEach(r => { fondoDi[r.voce.id] = r; });
   const rDi = {}; C.voci.forEach(r => { rDi[r.voce.id] = r; });
   // Scadenze da qui a dicembre (più quelle passate non pagate)
@@ -3725,7 +3766,7 @@ function _fondoCampo(id, c, r, anno) {
 function budSheetVoce(anno, id) {
   const A = budAnno(anno), v = vocePerId(id), c = A && A.righe[id]; if(!v || !c) return {};
   const r = budCalcVoce(anno, id), S = A.meseInizio || 0, g = v.gruppo;
-  const nomiG = { entrate: 'Entrata', fiscale: 'Imposte e Cassa', certe: 'Spesa certa', ricorrenti: 'Spesa ricorrente', stime: 'Spesa variabile', fondi: 'Salute e regali' };
+  const nomiG = { entrate: 'Entrata', fiscale: 'Imposte e Cassa', certe: 'Spesa certa', ricorrenti: 'Spesa ricorrente', stime: 'Spesa variabile', fondi: 'Altri fondi' };
   let h = '';
   if(g === 'entrate') {
     h += `<div class="seg" style="margin-bottom:14px;"><button class="${c.modo !== 'mensile' ? 'on' : ''}" onclick="budSet('${id}','modo','costante')">Uguale ogni mese</button><button class="${c.modo === 'mensile' ? 'on' : ''}" onclick="budSet('${id}','modo','mensile')">Mese per mese</button></div>`;
@@ -3758,10 +3799,10 @@ function budSheetVoce(anno, id) {
     h += _campo('Come stimarla', `<select class="form-input" onchange="budSet('${id}','metodo',this.value)">${metodi.map(([k, l]) => `<option value="${k}"${c.metodo === k ? ' selected' : ''}>${l}</option>`).join('')}</select>`);
     if(c.metodo === 'manuale') h += _campo('Valore fisso al mese', _num2('bsv-' + id, c.valoreManuale, `budSet('${id}','valoreManuale',this.value)`));
     h += `<div class="form-row">${_campo('Andamento', `<select class="form-input" onchange="budSet('${id}','profilo',this.value)"><option value="costante"${c.profilo !== 'stagionale' ? ' selected' : ''}>Uguale ogni mese</option><option value="stagionale"${c.profilo === 'stagionale' ? ' selected' : ''}>Stagionale</option></select>`, st && c.profilo === 'stagionale' && !st.stagionale ? 'dati insufficienti per la stagionalità' : '')}${_campo('Margine di sicurezza %', _num2('bmg-' + id, c.margine, `budSet('${id}','margine',this.value)`, '0'))}</div>`;
-  } else if(id === 'fondo_salute') {
+  } else if(g === 'fondi' && id !== 'regali') {
     h += `<div class="form-row">${_campo('Quota al mese', _num2('bq-' + id, c.quota, `budSet('${id}','quota',this.value)`))}${_campo('Tetto del fondo', _num2('bt-' + id, c.tetto, `budSet('${id}','tetto',this.value)`, 'nessuno'))}</div>`;
     h += _fondoCampo(id, c, r, anno);
-    h += `<div class="imp-testo">Mette da parte la quota ogni mese finché il fondo arriva al tetto; le spese in Salute lo riducono. Saldo previsto a dicembre senza spese: ${_eur0(r.saldi[11])}.</div>`;
+    h += `<div class="imp-testo">Mette da parte la quota ogni mese finché il fondo arriva al tetto; ${(v.regole || []).some(x => x.tutta) ? `le spese in ${_esc(v.categoria)} lo riducono` : 'lo riducono solo le spese a cui assegni a mano questa voce'}. Saldo previsto a dicembre senza spese: ${_eur0(r.saldi[11])}.</div>`;
   } else if(id === 'regali') {
     const tot = _sum((c.righe || []).map(x => _num(x.importo) || 0));
     h += `<div class="bud-sotto-tit">Regali dell'anno</div>`;
@@ -4863,7 +4904,7 @@ function unisciStati(loc, rem) {
 const ALL_CATS = [
   'Alimentari','Ristorazione','Trasporti','Abbonamenti','Utenze',
   'Salute','Cura personale','Casa','Investimenti',
-  'Entrate','Tasse/Contributi','Viaggi/Vacanze','Lavoro','Commissioni','Per conto terzi','Regali/Donazioni','Svago/Intrattenimento','Giroconto','Da classificare'
+  'Entrate','Tasse/Contributi','Viaggi/Vacanze','Lavoro','Commissioni','Per conto terzi','Regali/Donazioni','Svago/Intrattenimento','Tecnologia','Giroconto','Da classificare'
 ];
 
 // ─── Transazioni ─────────────────────────────────────────────────
@@ -5110,6 +5151,16 @@ function etxAggiornaFattura() {
   document.getElementById('etx-fatt-group').style.display =
     document.getElementById('etx-tipo').value === 'entrata' ? 'flex' : 'none';
 }
+// Stacca da un movimento la parte pagata o incassata per conto terzi: diventa un movimento
+// a sé nella categoria «Per conto terzi» (stessa data e stesso conto, la somma non cambia).
+function txDividiTerzi(tx, importo) {
+  const p = Object.assign({}, tx, { importo: _r2(importo), categoria: 'Per conto terzi', descrizione: 'Per conto terzi: ' + (tx.descrizione || '') });
+  ['voce', 'voceManuale', 'ripartizione', 'daFattura', 'progetto', 'carico', 'vistoVoce'].forEach(k => delete p[k]);
+  p.mod = (+tx.mod || 0) + 1;
+  tx.importo = _r2(tx.importo - importo);
+  state.transactions.splice(state.transactions.indexOf(tx) + 1, 0, p);
+  return p;
+}
 function etxToggleRip() {
   const rip = document.getElementById('etx-rip');
   if(rip.style.display === 'none') {
@@ -5121,7 +5172,7 @@ function etxToggleRip() {
 }
 function etxAggiornaToggleRip() {
   const aperta = document.getElementById('etx-rip').style.display !== 'none';
-  document.getElementById('etx-rip-toggle').textContent = aperta ? 'Annulla ripartizione' : 'Ripartisci tra più voci';
+  document.getElementById('etx-rip-toggle').textContent = aperta ? 'Annulla ripartizione' : 'Dividi tra più voci o per conto terzi';
   document.getElementById('etx-voce').disabled = aperta;
 }
 function etxAggiungiRiga(voce, importo) {
@@ -5130,7 +5181,7 @@ function etxAggiungiRiga(voce, importo) {
   const riga = document.createElement('div');
   riga.className = 'etx-rip-riga';
   riga.style.cssText = 'display:flex;gap:6px;margin-bottom:6px;align-items:center;';
-  riga.innerHTML = `<select class="form-input" style="flex:1;min-width:0;"><option value="">Scegli voce…</option>${_opzioniVoci(voce)}</select>
+  riga.innerHTML = `<select class="form-input" style="flex:1;min-width:0;"><option value="">Scegli voce…</option><option value="__terzi__">🤝 Per conto terzi</option><option value="__none__">Nessuna voce (resta nella categoria)</option>${_opzioniVoci(voce)}</select>
     <input type="number" class="form-input" step="0.01" min="0" placeholder="0.00" value="${importo===''||importo==null?'':importo}" style="width:100px;" oninput="etxAggiornaTotRip()" />
     <span style="cursor:pointer;opacity:.6;padding:0 4px;" title="Rimuovi riga" onclick="this.parentNode.remove();etxAggiornaTotRip()">✕</span>`;
   if(!tot) {
@@ -5170,13 +5221,17 @@ function saveTxEdit() {
   let nuovaCat = document.getElementById('etx-cat').value;
   const voceSel = document.getElementById('etx-voce').value;
   const ripAttiva = document.getElementById('etx-rip').style.display !== 'none';
-  const righe = ripAttiva ? etxLeggiRip() : [];
+  const righeTutte = ripAttiva ? etxLeggiRip() : [];
+  const righe = righeTutte.filter(r => r.voce !== '__terzi__');
+  const terzi = _r2(_sum(righeTutte.filter(r => r.voce === '__terzi__').map(r => r.importo)));
   const impFinale = (!isNaN(nuovoImporto) && nuovoImporto > 0) ? nuovoImporto : tx.importo;
 
   // Validazione ripartizione prima di modificare qualsiasi dato
   if(ripAttiva) {
-    if(righe.length < 2) { alert('Per ripartire servono almeno due voci con un importo.'); return; }
-    const somma = righe.reduce((s,r) => s + r.importo, 0);
+    if(righeTutte.length < 2) { alert('Per dividere servono almeno due righe con un importo.'); return; }
+    if(!righe.length) { alert('Se è tutto per conto terzi basta scegliere la categoria «Per conto terzi».'); return; }
+    if(righe.some(r => r.voce === '__none__') && righe.length > 1) { alert('«Nessuna voce» si può usare solo insieme a «Per conto terzi».'); return; }
+    const somma = righeTutte.reduce((s,r) => s + r.importo, 0);
     if(Math.abs(somma - impFinale) >= 0.01) {
       alert(`La ripartizione (${fmt(somma)}) non corrisponde all'importo della transazione (${fmt(impFinale)}).`);
       return;
@@ -5188,9 +5243,15 @@ function saveTxEdit() {
   tx.importo = impFinale;
   if(nuovaDesc) tx.descrizione = nuovaDesc;
   tx.tipo = nuovoTipo;
+  if(terzi > 0) txDividiTerzi(tx, terzi);
 
   // Voce di budget
-  if(ripAttiva) {
+  if(ripAttiva && righe.length === 1) {
+    delete tx.ripartizione; tx.voceManuale = true;
+    const v = righe[0].voce === '__none__' ? null : vocePerId(righe[0].voce);
+    if(v) { tx.voce = v.id; tx.categoria = v.categoria; }
+    else { delete tx.voce; if(nuovaCat) tx.categoria = nuovaCat; }
+  } else if(ripAttiva) {
     tx.ripartizione = righe.map(r => ({voce: r.voce, importo: Math.round(r.importo*100)/100}));
     tx.voceManuale = true;
     delete tx.voce;
@@ -5231,6 +5292,7 @@ function saveTxEdit() {
   renderCruscotto();
   renderBudget();
   renderBankList();
+  renderCarico();
 }
 
 // ═════════════════════════════════════════════════════════════════
@@ -5326,6 +5388,66 @@ function deleteTxSingola() {
   save();
   renderAll();
   logMsg('🗑 Transazione eliminata: ' + (tx.descrizione || '—') + ' (' + segno + fmt(tx.importo) + ')', 'ok');
+}
+
+// ─── Report «Controlla le voci assegnate» ────────────────────────
+// Movimenti nuovi dell'ultima giornata di caricamento (tx.carico = 'YYYY-MM-DD') assegnati a una
+// voce del budget di quell'anno. In cima gli abbinamenti automatici che non tornano con il piano.
+function caricoDati() {
+  let g = ''; state.transactions.forEach(t => { if(t.carico && t.carico > g) g = t.carico; });
+  if(!g) return null;
+  const righe = [];
+  state.transactions.forEach((t, i) => {
+    if(t.carico !== g || t.esclusa || ['Giroconto', 'Per conto terzi'].includes(t.categoria)) return;
+    const C = budCalcAnno(+String(t.data).substring(0, 4)); if(!C) return;
+    const parti = Array.isArray(t.ripartizione) && t.ripartizione.length ? t.ripartizione : (t.voce ? [{ voce: t.voce, importo: t.importo }] : []);
+    parti.forEach(p => {
+      const r = C.voci.find(x => x.voce.id === p.voce); if(!r) return;
+      righe.push({ t, i, r, imp: +p.importo || 0, motivo: caricoMotivo(t, r, C) });
+    });
+  });
+  return { giorno: g, righe, dubbi: righe.filter(x => x.motivo) };
+}
+function caricoMotivo(t, r, C) {
+  if(t.voceManuale || t.vistoVoce || (Array.isArray(t.ripartizione) && t.ripartizione.length)) return '';
+  const g = r.voce.gruppo, m = parseInt(String(t.data).substring(5, 7), 10) - 1, imp = +t.importo || 0;
+  if(m < C.S || (t.tipo === 'entrata') !== (g === 'entrate')) return '';   // mese fuori dal budget, rimborsi
+  const mese = String(t.data).substring(0, 7);
+  const stessi = state.transactions.filter(x => x.voce === r.voce.id && x.tipo === t.tipo && !x.esclusa && String(x.data).startsWith(mese));
+  const tot = _sum(stessi.map(x => +x.importo || 0)), vicino = (a, b) => Math.abs(a - b) <= Math.max(3, b * 0.15);
+  if(g === 'entrate' || g === 'ricorrenti') {
+    const pr = r.prev[m];
+    if(pr < 0.005) return 'non previsto in questo mese';
+    if(stessi.length > 1 && tot > pr + Math.max(3, pr * 0.15)) return `${stessi.length} movimenti nel mese: ${fmt(tot)} invece di ${fmt(pr)}`;
+    if(imp > pr && !vicino(imp, pr)) return `importo diverso dal solito: previsti ${fmt(pr)}`;
+  } else if(g === 'certe' || g === 'fiscale') {
+    const sc = (r.scad || []).filter(x => (+x.importo || 0) > 0.005);
+    if(!sc.length) return 'nessuna scadenza prevista nell\'anno';
+    if(!sc.some(x => vicino(imp, +x.importo) || vicino(tot, +x.importo))) return `importo diverso dal previsto: ${[...new Set(sc.map(x => fmt(+x.importo)))].join(' o ')}`;
+    if(!sc.some(x => { const k = Math.abs(+x.mese - m); return Math.min(k, 12 - k) <= 1; })) return `scadenza prevista a ${sc.map(x => MESI_LUNGHI[+x.mese]).join(', ')}`;
+  }
+  return '';   // variabili e fondi senza scadenza: importi e date liberi, si vedono solo in elenco
+}
+function caricoOk(i) { const t = state.transactions[i]; if(!t) return; t.vistoVoce = true; t.mod = Date.now(); save(); renderCarico(); renderCruscotto(); }
+function renderCarico() {
+  const el = document.getElementById('carico-report'); if(!el) return;
+  let D = null; try { D = caricoDati(); } catch(e) { console.warn(e); }
+  if(!D) { el.innerHTML = ''; return; }
+  const imp = x => `<span class="riga-imp">${x.t.tipo === 'entrata' ? '+ ' : ''}${fmt(x.imp)}</span>`;
+  const main = (x, nome, sotto) => `<button class="riga-tap riga-main" style="min-width:0;" onclick="editTx(${x.i})"><span class="riga-nome" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${nome}</span>${sotto}</button>`;
+  let h = `<section class="card" style="margin-top:var(--gap);"><h2 class="card-title">Controlla le voci assegnate</h2>
+    <div class="riga-sotto" style="margin-bottom:8px;">Movimenti nuovi caricati il ${fmtGiornoBreve(D.giorno + 'T00:00:00Z')}. Tocca una riga per correggerla.</div>`;
+  if(D.dubbi.length) h += `<div class="bud-sotto-tit" style="color:var(--arancio);">Da controllare · ${D.dubbi.length}</div>` + D.dubbi.map(x =>
+    `<div class="riga">${main(x, `${_esc(x.r.voce.nome)} ← ${_esc(x.t.descrizione)}`, `<span class="riga-sotto" style="display:block;color:var(--arancio);">${fmtGiornoBreve(x.t.data)} · ${x.motivo}</span>`)}${imp(x)}<button class="link" style="flex-shrink:0;" onclick="caricoOk(${x.i})">Va bene</button></div>`).join('');
+  const per = {}; D.righe.filter(x => !x.motivo).forEach(x => { (per[x.r.voce.id] = per[x.r.voce.id] || []).push(x); });
+  const ids = Object.keys(per).sort((a, b) => voceNome(a).localeCompare(voceNome(b), 'it'));
+  ids.forEach(id => {
+    const L = per[id].sort((a, b) => String(a.t.data).localeCompare(String(b.t.data)));
+    h += `<div class="bud-sotto-tit" style="display:flex;justify-content:space-between;margin-top:14px;"><span>${_esc(voceNome(id))}</span>${L.length > 1 ? `<span>${fmt(Math.abs(_sum(L.map(x => (x.t.tipo === 'entrata' ? 1 : -1) * x.imp))))}</span>` : ''}</div>` +
+      L.map(x => `<div class="riga" style="padding:8px 0;">${main(x, _esc(x.t.descrizione || '—'), `<span class="riga-sotto" style="display:block;">${fmtGiornoBreve(x.t.data)}</span>`)}${imp(x)}</div>`).join('');
+  });
+  if(!D.righe.length) h += `<div class="riga-sotto">Nessun movimento nuovo assegnato a una voce del budget.</div>`;
+  el.innerHTML = h + '</section>';
 }
 
 // ─── Files list ───────────────────────────────────────────────────
@@ -5616,6 +5738,12 @@ async function processFile(file, tipoHint) {
     }
     if(nEliminate > 0) {
       logMsg(`⚠ ${nEliminate} transazioni saltate perché le avevi eliminate o modificate.`, 'warn');
+    }
+    // Report «Controlla le voci assegnate»: uno per giornata, con tutti i file caricati
+    const oggiCar = _oggiYMD();
+    if(txNuove.length) {
+      state.transactions.forEach(t => { if(t.carico && t.carico !== oggiCar) delete t.carico; });
+      txNuove.forEach(t => { t.carico = oggiCar; });
     }
     state.transactions.push(...txNuove);
     transactions = txNuove; // Aggiorna per il calcolo del salvadanaio e il modal
@@ -6224,7 +6352,7 @@ function guessCat(desc, tipoOp, prodotto) {
     'netflix':      'Abbonamenti',
     'amazon prime': 'Abbonamenti',
     'patreon':      'Abbonamenti',
-    'google store': 'Da classificare',   // acquisti hardware, non abbonamento
+    'google store': 'Tecnologia',        // acquisti hardware, non abbonamento
     'google':       'Abbonamenti',
     'anthropic':    'Abbonamenti',
     // Cura personale
@@ -6343,7 +6471,8 @@ function guessCat(desc, tipoOp, prodotto) {
   if(/\benel\b|\ba2a\b|\bhera\b|\biren\b|\bluce\b|\bgas\b|\bacqua\b|bolletta|octopus|iliad|fastweb/.test(d)) return 'Utenze';
   if(/spotify|disney|apple|abbonamento|subscription/.test(d)) return 'Abbonamenti';
   if(/farmacia|medico|ospedale|dentista|ottic|parafarma/.test(d)) return 'Salute';
-  if(/zara|h&m|decathlon|mediaworld|unieuro|abbigliamento|zalando/.test(d)) return 'Cura personale';
+  if(/mediaworld|media world|unieuro|euronics|\btrony\b|\bsamsung\b/.test(d)) return 'Tecnologia';
+  if(/zara|h&m|decathlon|abbigliamento|zalando/.test(d)) return 'Cura personale';
   if(/affitto|mutuo|condominio|rent|mortgage|arredo|bricolage|\bobi\b/.test(d)) return 'Casa';
   if(/cancelleria|cartoleria|ufficio|stampante|toner|software|abbonamento professionale|commercialista|consulenza|formazione professionale|corso di aggiornamento|ordine professional/.test(d)) return 'Lavoro';
   if(/regalo|regali|donazione|donazioni|beneficenza|charity|gift/.test(d)) return 'Regali/Donazioni';
