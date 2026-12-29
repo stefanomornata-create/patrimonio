@@ -5161,6 +5161,17 @@ function txDividiTerzi(tx, importo) {
   state.transactions.splice(state.transactions.indexOf(tx) + 1, 0, p);
   return p;
 }
+// Stacca da un movimento la parte di una voce di budget: diventa un movimento a sé nella categoria
+// della voce, mentre il resto rimane nella sua categoria senza voce (es. liquido lenti in un ordine Amazon).
+function txStaccaVoce(tx, voceId, importo) {
+  const v = vocePerId(voceId); if(!v) return null;
+  const p = Object.assign({}, tx, { importo: _r2(importo), categoria: v.categoria, voce: v.id, voceManuale: true, descrizione: v.nome + ': ' + (tx.descrizione || '') });
+  ['ripartizione', 'progetto', 'vistoVoce'].forEach(k => delete p[k]);
+  p.mod = (+tx.mod || 0) + 1;
+  tx.importo = _r2(tx.importo - importo);
+  state.transactions.splice(state.transactions.indexOf(tx) + 1, 0, p);
+  return p;
+}
 function etxToggleRip() {
   const rip = document.getElementById('etx-rip');
   if(rip.style.display === 'none') {
@@ -5230,7 +5241,7 @@ function saveTxEdit() {
   if(ripAttiva) {
     if(righeTutte.length < 2) { alert('Per dividere servono almeno due righe con un importo.'); return; }
     if(!righe.length) { alert('Se è tutto per conto terzi basta scegliere la categoria «Per conto terzi».'); return; }
-    if(righe.some(r => r.voce === '__none__') && righe.length > 1) { alert('«Nessuna voce» si può usare solo insieme a «Per conto terzi».'); return; }
+    if(!terzi && righe.every(r => r.voce === '__none__')) { alert('Indica almeno una voce di budget o la parte per conto terzi.'); return; }
     const somma = righeTutte.reduce((s,r) => s + r.importo, 0);
     if(Math.abs(somma - impFinale) >= 0.01) {
       alert(`La ripartizione (${fmt(somma)}) non corrisponde all'importo della transazione (${fmt(impFinale)}).`);
@@ -5244,6 +5255,13 @@ function saveTxEdit() {
   if(nuovaDesc) tx.descrizione = nuovaDesc;
   tx.tipo = nuovoTipo;
   if(terzi > 0) txDividiTerzi(tx, terzi);
+  // Voci + «Nessuna voce»: ogni voce diventa un movimento a sé, il resto rimane qui
+  if(righe.some(r => r.voce === '__none__')) {
+    const perVoce = {};
+    righe.filter(r => r.voce !== '__none__').forEach(r => { perVoce[r.voce] = (perVoce[r.voce] || 0) + r.importo; });
+    Object.keys(perVoce).forEach(id => txStaccaVoce(tx, id, perVoce[id]));
+    righe.splice(0, righe.length, { voce: '__none__', importo: tx.importo });
+  }
 
   // Voce di budget
   if(ripAttiva && righe.length === 1) {
