@@ -2352,6 +2352,7 @@ function budStima(voceId, cfg) {
 
 // ─── Spesa certa: quote di accantonamento, pagamenti, saldo fondo ─
 // Porting del calcolo del vecchio strumento, esteso all'anno parziale (S = mese iniziale).
+const SCOPERTO_MIN = 25;   // euro: sotto questa cifra l'avviso «non basta» non compare
 function budCalcCerta(cfg, S) {
   const pag = _z12(), quote = _z12();
   (cfg.scadenze || []).forEach(sc => { const m = +sc.mese; if(m >= S && m < 12) pag[m] += (_num(sc.importo) || 0); });
@@ -2378,9 +2379,12 @@ function budCalcCerta(cfg, S) {
       }
     }
   }
-  const saldi = []; let s = F0, minS = F0;
-  for(let m = 0; m < 12; m++) { if(m >= S) s = s + quote[m] - pag[m]; saldi.push(s); if(s < minS) minS = s; }
-  return { quote, pag, saldi, tot, F0, scoperto: minS < -0.005, fondoConsigliato: minS < -0.005 ? _r2(F0 - minS) : F0 };
+  // Scoperto: conta solo il saldo nei mesi in cui si paga (un fondo che parte sotto zero ma si
+  // recupera entro la scadenza va bene) e solo se manca più di SCOPERTO_MIN
+  const saldi = []; let s = F0, minS = 0;
+  for(let m = 0; m < 12; m++) { if(m >= S) s = s + quote[m] - pag[m]; saldi.push(s); if(m >= S && pag[m] > 0.0001 && s < minS) minS = s; }
+  const scoperto = minS < -SCOPERTO_MIN;
+  return { quote, pag, saldi, tot, F0, scoperto, mancano: scoperto ? _r2(-minS) : 0, fondoConsigliato: scoperto ? _r2(F0 - minS) : F0 };
 }
 
 // Calcolo di una voce per un anno: prev = entrata/spesa prevista del mese,
@@ -3491,7 +3495,7 @@ function budViewPiano(anno) {
       <div class="bud-band-v bud-band-marg"><span class="bud-band-lab">Margine per extra e risparmio</span><span class="bud-band-num verde${margNeg}">${_eur0(tt('margine'))}</span><span class="riga-sotto">${_eur0(tt('margine') / nMesi)} al mese</span></div>
     </div></section>`;
   const scoperti = C.voci.filter(r => r.info && r.info.scoperto);
-  if(scoperti.length) h += `<div class="avviso" style="margin-bottom:var(--gap);">${scoperti.length === 1 ? 'Un fondo non basta' : scoperti.length + ' fondi non bastano'} a coprire le scadenze dell'anno: ${scoperti.map(r => `${_esc(r.voce.nome)} (fondo iniziale consigliato ${_eur0(r.info.fondoConsigliato)})`).join(', ')}.</div>`;
+  if(scoperti.length) h += `<div class="avviso" style="margin-bottom:var(--gap);">${scoperti.length === 1 ? 'Un fondo non basta' : scoperti.length + ' fondi non bastano'} a coprire le scadenze dell'anno: ${scoperti.map(r => `${_esc(r.voce.nome)} (mancano ${_eur0(r.info.mancano)}, fondo iniziale consigliato ${_eur0(r.info.fondoConsigliato)})`).join(', ')}.</div>`;
   if(Array.isArray(A.controlli) && A.controlli.some(x => !x)) {
     const resto = A.controlli.filter(x => !x).length;
     h += `<section class="card bud-controlli"><div class="cr-tit-riga"><h2 class="card-title">Da controllare nel ${anno}</h2><span class="riga-sotto">ne ${resto === 1 ? 'manca 1' : 'mancano ' + resto}</span></div>
