@@ -2098,6 +2098,15 @@ const MIGRAZIONI_UNA_TANTUM = [
       });
       return n;
   }},
+  // Rimborso di Sheida del 12/12/2026 su Revolut, eliminato per errore come doppione dei 50 del 26/12.
+  // Descrizione nuova: quella di prima è tra le lapidi e l'unione con Drive lo toglierebbe ancora.
+  { id: 'f16_rimborso_sheida', run() {
+      const g = t => String(t.data || '').startsWith('2026-12-12') && t.tipo === 'entrata' && Math.abs(t.importo - 50) < 0.005 && _normConto(t.conto) === 'revolut';
+      if(!state.transactions.some(t => String(t.data || '').startsWith('2026-12')) || state.transactions.some(g)) return 0;
+      const conto = (state.accounts || []).find(a => _normConto(a.banca) === 'revolut'); if(!conto) return 0;
+      state.transactions.push({ data: '2026-12-12T00:00:00.000Z', descrizione: 'Rimborso lettera invito genitori Sheida', importo: 50, tipo: 'entrata', categoria: 'Per conto terzi', conto: conto.banca, mod: 1 });
+      return 1;
+  }},
   // Novembre 2026: doppioni rimasti col conto provvisorio dell'import (es. «Trade Republic (1)»)
   { id: 'f7_doppioni_conto_provvisorio', run: rimuoviDoppioniContoProvvisorio },
   { id: 'f8_recognita_entro', run() {
