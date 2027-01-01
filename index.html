@@ -3611,7 +3611,7 @@ function budViewPiano(anno) {
 
   // Imposte e spese certe: quote fino alla scadenza
   const tacche = (g, cls, tit, colonne) => {
-    const rs = rsDi(g);
+    const rs = budOrdinaFondi(rsDi(g));
     const righe = rs.map(r => budRigaTacche(anno, r, A.righe[r.voce.id], FO, SC)).join('');
     const n = rs.length;
     return cardApri(cls, tit, g === 'certe' && n ? `${n} ${n === 1 ? 'voce' : 'voci'} · una tacca per scadenza` : 'una tacca per scadenza') + (n ? `<div class="bud-righe-${colonne}">${righe}</div>` : vuoto) + cardChiudi(g);
@@ -3645,6 +3645,27 @@ function budViewPiano(anno) {
   return h + `<div class="bud-griglia">${blocchi.entrate}${blocchi.ricorrenti}${blocchi.stime}${blocchi.fiscale}${blocchi.fondi}${blocchi.certe}</div>`;
 }
 function budSpunta(k) { const A = budAnno(budAnnoCorrente()); if(!A || !Array.isArray(A.controlli)) return; A.controlli[k] = !A.controlli[k]; budTocca(); renderBudget(); }
+
+// Ordine delle voci con fondo: spese certe per categoria (casa, abbonamenti, iscrizioni
+// e servizi per il lavoro, cura personale), poi imposte e Cassa, poi gli altri fondi.
+// Le voci aggiunte a mano vanno in fondo alla loro categoria. Solo visualizzazione.
+const BUD_ORDINE_FONDI = ['condominio','ristrutt_cond','ass_casa','ass_casa_mutuo','tari','caldaia', 'google','spotify','anthropic',
+  'ordine','registro_rev','revisori_sost','pec','portale_fatt', 'lenti',
+  'imp_sost','cassa_sogg','cassa_int','bollo_fatt', 'fondo_salute','regali','abbigliamento','tecnologia'];
+const BUD_ORDINE_CAT = ['Casa', 'Abbonamenti', 'Lavoro', 'Cura personale'];
+function budOrdinaFondi(righe) {
+  const pos = (lista, x) => { const i = lista.indexOf(x); return i < 0 ? lista.length : i; };
+  const gr = v => pos(['certe', 'fiscale', 'fondi'], v.gruppo);
+  return righe.slice().sort((a, b) => {
+    const x = a.voce, y = b.voce;
+    if(gr(x) !== gr(y)) return gr(x) - gr(y);
+    if(x.gruppo === 'certe') {
+      const d = pos(BUD_ORDINE_CAT, x.categoria) - pos(BUD_ORDINE_CAT, y.categoria) || String(x.categoria).localeCompare(String(y.categoria), 'it');
+      if(d) return d;
+    }
+    return pos(BUD_ORDINE_FONDI, x.id) - pos(BUD_ORDINE_FONDI, y.id);
+  });
+}
 
 // ── Fondi ──
 function budViewFondiTab(anno) {
@@ -3685,7 +3706,7 @@ function budViewFondiTab(anno) {
   dx += `</section>`;
   // Elenco dei fondi
   const prossima = id => { const s = sc.find(x => x.voce.id === id && x.stato !== 'scaduta'); return s ? ` · prossima a ${MESI_LUNGHI[s.mese]}: ${_eur0(s.importo - s.pagato)}` : ''; };
-  sx += `<section class="card"><h2 class="card-title">I fondi</h2>${F.righe.filter(r => Math.abs(r.F0) + Math.abs(r.maturato) + Math.abs(r.pagato) > 0.5 || (rDi[r.voce.id] && _sum(rDi[r.voce.id].quote) > 0.5)).map(r => `
+  sx += `<section class="card"><h2 class="card-title">I fondi</h2>${budOrdinaFondi(F.righe).filter(r => Math.abs(r.F0) + Math.abs(r.maturato) + Math.abs(r.pagato) > 0.5 || (rDi[r.voce.id] && _sum(rDi[r.voce.id].quote) > 0.5)).map(r => `
     <button class="riga riga-tap" onclick="budApri('fondo','${r.voce.id}')"><span class="riga-main"><span class="riga-nome">${_esc(r.voce.nome)}</span><span class="riga-sotto">${r.quotaMese > 0.5 ? '+ ' + _eur0(r.quotaMese) + ' al mese' : 'nessuna quota questo mese'}${prossima(r.voce.id)}</span></span>
       <span class="riga-imp"${r.saldo < -0.5 ? ' style="color:var(--rosso);"' : ''}>${_eur0(r.saldo)}</span>${_CHEV}</button>`).join('') || '<div class="riga-sotto">Nessun fondo attivo.</div>'}</section>`;
   return `<div class="bud-2col"><div>${sx}</div><div>${dx}</div></div>`;
