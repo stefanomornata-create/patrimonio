@@ -2107,6 +2107,12 @@ const MIGRAZIONI_UNA_TANTUM = [
       state.transactions.push({ data: '2026-12-12T00:00:00.000Z', descrizione: 'Rimborso lettera invito genitori Sheida', importo: 50, tipo: 'entrata', categoria: 'Per conto terzi', conto: conto.banca, mod: 1 });
       return 1;
   }},
+  // Cifra fissa per gli extra nel 2027 (1/1/2027, scelta di Stefano): 415 al mese
+  { id: 'f17_livello_2027', run() {
+      const A = state.budget && state.budget.anni && state.budget.anni[2027];
+      if(!A || A.livello) return 0;
+      A.livello = { importo: 415 }; state.budget.aggiornato = new Date().toISOString(); return 1;
+  }},
   // Novembre 2026: doppioni rimasti col conto provvisorio dell'import (es. «Trade Republic (1)»)
   { id: 'f7_doppioni_conto_provvisorio', run: rimuoviDoppioniContoProvvisorio },
   { id: 'f8_recognita_entro', run() {
@@ -2301,7 +2307,7 @@ function budCoperturaReale() {
   let max = d.getMonth() === 0 ? (d.getFullYear() - 1) + '-12' : maxK;
   return { min, max };
 }
-function budSerie(voceId) {
+function budSerie(voceId, fino) {   // fino = 'AAAA-MM': ignora i mesi successivi (stima com'era allora)
   const man = (state.budget.storico && state.budget.storico[voceId]) || {};
   const cop = budCoperturaReale();
   const reali = {};
@@ -2314,6 +2320,7 @@ function budSerie(voceId) {
   [...anni].sort((a,b) => a-b).forEach(y => {
     for(let m = 0; m < 12; m++) {
       const k = y + '-' + String(m + 1).padStart(2, '0');
+      if(fino && k > fino) continue;
       let v = null, reale = false;
       if(cop.min && k >= cop.min && k <= cop.max) { v = _r2(reali[y][m]); reale = true; }
       else { const r = man[y] || []; const x = r[m]; if(x !== null && x !== undefined && x !== '' && !isNaN(x)) v = +x; }
@@ -2323,8 +2330,8 @@ function budSerie(voceId) {
   return out;
 }
 function _mediana(a) { const s = [...a].sort((x,y) => x-y), n = s.length; return n ? (n % 2 ? s[(n-1)/2] : (s[n/2-1] + s[n/2]) / 2) : null; }
-function budStima(voceId, cfg) {
-  const s = budSerie(voceId), v = s.map(p => p.val);
+function budStima(voceId, cfg, fino) {
+  const s = budSerie(voceId, fino), v = s.map(p => p.val);
   const u = k => { const x = v.slice(-k); return x.length ? _sum(x) / x.length : null; };
   let base = null, fonte = '';
   switch(cfg.metodo) {
@@ -2692,15 +2699,15 @@ function margCalcola() {
   const mesi = []; let riporto = 0, risparmio = 0, corrente = null;
   anni.forEach(anno => {
     const C = budCalcAnno(anno); if(!C) return;
-    const o = budOggi(anno), X = margRealeAnno(anno, C);
+    const o = budOggi(anno), X = margRealeAnno(anno, C), L = margLivello(anno);
     const vociSpesa = C.voci.filter(r => r.voce.gruppo === 'ricorrenti' || r.voce.gruppo === 'stime');
     for(let m = C.S; m < 12; m++) {
       const stato = m < o.corrente ? 'chiuso' : m === o.corrente ? 'corso' : 'futuro';
       const progetti = margQuoteProgetti(anno, m);
-      const r = { anno, m, stato, progetti, fondi: C.tot.accant[m] };
+      const r = { anno, m, stato, progetti, fondi: C.tot.accant[m], liv: L.importo != null ? L.liv[m] : 0, livello: L.importo, straord: L.straord[m] };
       if(stato === 'futuro') {
         r.entr = C.tot.entrate[m]; r.eff = 0; r.prog = C.tot.ricorrenti[m] + C.tot.stime[m]; r.extra = 0;
-        r.marg = C.tot.margine[m] - progetti;
+        r.marg = C.tot.margine[m] - progetti + r.liv;
         mesi.push(r); continue;
       }
       r.entr = X.entrate[m];
@@ -2713,7 +2720,7 @@ function margCalcola() {
       });
       r.extraCat = Object.entries(X.extra).map(([c, a]) => [c, a[m]]).filter(x => Math.abs(x[1]) > 0.005).sort((a, b) => b[1] - a[1]);
       r.extra = _sum(r.extraCat.map(x => x[1]));
-      r.marg = r.entr - r.fondi - r.eff - r.prog - progetti - r.extra;
+      r.marg = r.entr - r.fondi - r.eff - r.prog - progetti - r.extra + r.liv;
       r.attese = []; r.ritardo = []; r.entrAttese = 0;
       if(stato === 'corso') {
         const EA = margEntrateAttese(C, X, m);
@@ -2726,7 +2733,7 @@ function margCalcola() {
       if(stato === 'chiuso') {
         if(r.disp >= 0) { r.rout = tetto == null ? r.disp : Math.min(r.disp, tetto); r.aRisp = r.disp - r.rout; }
         else { r.rout = r.disp; r.aRisp = 0; }
-        risparmio += r.aRisp; riporto = r.rout;
+        risparmio += r.aRisp - r.liv; riporto = r.rout;
       } else corrente = r;
       r.risp = risparmio;
       mesi.push(r);
@@ -2735,6 +2742,40 @@ function margCalcola() {
   return { mesi, corrente, risparmio, riporto, tetto };
 }
 
+// ─── Cifra fissa per gli extra (livellamento) ────────────────────
+// anni[a].livello = { importo }. Ogni mese il margine parte dalla stessa cifra: la differenza con il
+// margine previsto dal piano (liv) viene anticipata dal risparmio libero nei mesi deboli e ci torna in
+// quelli forti. Gli scostamenti reali dal piano (bollette più alte, entrate mancate) restano visibili.
+// Le entrate straordinarie (oltre la mediana dei mesi, es. la doppia di agosto) vanno tutte al risparmio.
+const LIV_SCARTO = 20;   // euro al mese: sotto questa differenza non si propone una cifra nuova
+function margLivello(anno) {
+  const A = budAnno(anno), C = A && budCalcAnno(anno); if(!C) return null;
+  const importo = A.livello ? _num(A.livello.importo) : null;
+  const cor = budOggi(anno).corrente, S = C.S, ent = C.tot.entrate.slice(S), med = _mediana(ent) || 0;
+  const piano = _z12(), straord = _z12(), liv = _z12(), cum = _z12();
+  const stime = C.voci.filter(v => v.voce.gruppo === 'stime');
+  let t = 0;
+  for(let m = S; m < 12; m++) {
+    // mesi chiusi: le stime valgono com'erano allora, così il passato non cambia quando si aggiornano le medie
+    const st = m < cor ? _sum(stime.map(v => budStima(v.voce.id, v.cfg, m === 0 ? (anno - 1) + '-12' : _mk(anno, m - 1)).mensili[m])) : C.tot.stime[m];
+    piano[m] = C.tot.entrate[m] - C.tot.accant[m] - C.tot.ricorrenti[m] - st;
+    const sx = C.tot.entrate[m] - med; straord[m] = sx > med * 0.25 ? sx : 0;
+    if(importo != null) { liv[m] = importo - piano[m]; t += liv[m] + straord[m]; }
+    cum[m] = t;   // anticipo (+) o cuscinetto (−) a fine mese, senza le entrate straordinarie
+  }
+  const da = Math.max(S, Math.min(11, cor)), n = 12 - da;
+  let resto = 0; for(let m = da; m < 12; m++) resto += piano[m] - straord[m];
+  const prima = importo != null && da > S ? cum[da - 1] : 0;
+  const consigliato = Math.round((resto - prima) / n / 5) * 5;
+  const proponi = importo != null && cor < 12 && n >= 3 && Math.abs(consigliato - importo) >= LIV_SCARTO;
+  return { importo, piano, straord, liv, cum, consigliato, proponi, da };
+}
+function margSetLivello(raw) {
+  const A = budAnno(crAnnoOggi()); if(!A) return;
+  const v = _num(raw);
+  A.livello = { importo: v == null ? null : Math.max(0, v) };
+  budTocca(); renderBudget(); renderCruscotto();
+}
 function margSetTetto(raw) {
   if(!state.budget) return;
   const v = _num(raw);
@@ -2832,6 +2873,7 @@ function crHtml() {
       <div class="cr-hero-sub">${neg ? `Lo sforamento passa per intero a ${MESI_LUNGHI[(c.m + 1) % 12]} e ne riduce il margine.` : `circa ${_eur0(c.disp / Math.max(1, giorni))} al giorno per ${giorni === 1 ? "l'ultimo giorno" : `i ${giorni} giorni che restano`}`}</div>
       <div class="cr-hero-bar"><i style="width:${pct}%;"></i></div>
       <div class="cr-hero-leg"><span>Extra spesi ${_eur0(c.extra)}</span><span>disponibili ${_eur0(dispExtra)}</span></div>
+      ${margComposizione(c)}
       ${c.attese.length ? `<div class="cr-hero-nota">${_ICO_OROLOGIO}<span>Conta ${_nomiImporti(c.attese)} in arrivo, ${_entroTesto(c.attese)}</span></div>` : ''}
       <div class="cr-hero-link">Come si arriva a questa cifra ›</div>
     </section>`;
@@ -2919,6 +2961,8 @@ function crHtml() {
   if(tna.length) todo.push({ n: tna.length, t: 'Tasse o contributi non abbinati a una voce', s: 'pesano sugli extra: abbinali alla voce fiscale', az: `apriTransazioniCat('Tasse/Contributi')` });
   progAttivi().forEach(p => { const P = progPiano(p); if(P.stato === 'scaduto') todo.push({ n: '!', t: `Progetto «${_esc(p.nome)}» oltre la scadenza`, s: 'sposta la data o segnalo come realizzato', az: `crApriBudget('risparmio')` }); });
   let CD = null; try { CD = caricoDati(); } catch(e) { console.warn(e); }
+  const LV = margLivello(anno);
+  if(LV && LV.proponi) todo.push({ n: '!', t: 'Cifra fissa per gli extra da aggiornare', s: `il piano è cambiato: da ${_eur0(LV.importo)} a ${_eur0(LV.consigliato)} al mese`, az: `crApriBudget('risparmio')` });
   if(CD && CD.dubbi.length) todo.push({ n: CD.dubbi.length, t: CD.dubbi.length === 1 ? 'Voce da controllare' : 'Voci da controllare', s: "dall'ultimo caricamento", az: `go('carica')` });
   const sotto = budFondiOggi(anno).righe.filter(r => r.saldo < -5);
   if(sotto.length) todo.push({ n: '!', t: sotto.length === 1 ? 'Un fondo è sotto zero' : `${sotto.length} fondi sono sotto zero`, s: sotto.map(r => `${_esc(r.voce.nome)} − ${_eur0(-r.saldo)}`).join(', ') + ' · la differenza riduce il risparmio libero', az: `crApriBudget('fondi')` });
@@ -2965,6 +3009,17 @@ function crPatrimonio(liquidita, vincolato, RS, fondiNeg) {
   return { patr: h, sim: simH };
 }
 
+// «415 del mese + 150 avanzati da dicembre»: solo con la cifra fissa attiva
+function margComposizione(c) {
+  if(c.livello == null) return '';
+  const mp = MESI_LUNGHI[(c.m + 11) % 12], p = [`${_eur0(c.livello)} del mese`];
+  const add = (v, piu, meno) => { if(Math.abs(v) > 0.5) p.push(`${v > 0 ? '+' : '−'} ${_eur0(Math.abs(v))} ${v > 0 ? piu : meno}`); };
+  add(c.rin, 'avanzati da ' + mp, 'sforati ' + _aMese((c.m + 11) % 12));
+  add(-c.progetti, '', 'per i progetti');
+  add(c.marg + c.extra + c.progetti - c.livello, 'rispetto al piano', 'rispetto al piano');
+  return `<div style="font-size:13px;opacity:.9;margin-top:8px;">${p.join(' ')}</div>`;
+}
+
 // ─── Dettaglio «Come si arriva a questa cifra» ───────────────────
 function margApri() {
   const el = document.getElementById('modal-margine'), box = document.getElementById('marg-dett'); if(!el || !box) return;
@@ -2978,6 +3033,8 @@ function margApri() {
   conto += r('Spese a budget già fatte', 'ricorrenti e variabili', sg(c.eff, '−'));
   conto += r('Spese a budget in arrivo', 'previste e non ancora uscite', sg(c.prog, '−'));
   if(c.progetti > 0.005) conto += r('Quote dei progetti', '', sg(c.progetti, '−'));
+  if(Math.abs(c.liv) > 0.5) conto += c.liv > 0 ? r('Anticipo dal risparmio', `per arrivare alla cifra fissa di ${_eur0(c.livello)}`, sg(c.liv, '+'))
+    : r('Messi nel risparmio', `oltre la cifra fissa di ${_eur0(c.livello)}`, sg(c.liv, '−'));
   const margPrima = c.marg + c.extra;
   conto += r('Margine di ' + MESI_LUNGHI[c.m], '', (margPrima < 0 ? '= − ' : '= ') + _eur0(Math.abs(margPrima)), 'tot');
   if(Math.abs(c.rin) > 0.005) conto += r(c.rin > 0 ? 'Avanzo di ' + mp : 'Sforamento di ' + mp, 'riportato al mese dopo', sg(c.rin, c.rin > 0 ? '+' : '−'));
@@ -3077,7 +3134,7 @@ function renderRispettoBudget(Y, etichette, stretto) {
     det[r.m] = { fondi, spese, prog, extra, corso: r.stato === 'corso' };
   });
   const sE = _sum(ent.map(x => x || 0)), sU = _sum(usc.map(x => x || 0)), saldo = sE - sU;
-  const chiusi = mesi.filter(r => r.stato === 'chiuso'), ok = chiusi.filter(r => ent[r.m] - usc[r.m] >= -0.005).length;
+  const chiusi = mesi.filter(r => r.stato === 'chiuso'), ok = chiusi.filter(r => r.marg >= -0.005).length;   // con la cifra fissa conta quella, non l'incasso del mese
   document.getElementById('rb-tot').innerHTML = `<span><i style="background:#2c5f2e;"></i>Entrate ${_eur0(sE)}</span><span><i style="background:var(--blu);"></i>Uscite col budget ${_eur0(sU)}</span>`;
   document.getElementById('rb-saldo').innerHTML = `${saldo >= 0 ? 'Avanzo' : 'Sforamento'} dell'anno: <strong style="color:${saldo >= 0 ? 'var(--accent)' : 'var(--rosso)'};">${saldo >= 0 ? '+ ' : '− '}${_eur0(Math.abs(saldo))}</strong>`
     + (chiusi.length ? ` · ${ok} ${ok === 1 ? 'mese' : 'mesi'} su ${chiusi.length} nel budget` : '');
@@ -3501,7 +3558,7 @@ function budViewPiano(anno) {
       ${voceBand('Spese ricorrenti', '− ' + _eur0(tt('ricorrenti')), 'blu', `${_eur0(tt('ricorrenti') / nMesi)} al mese`)}
       ${voceBand('Spese variabili', '− ' + _eur0(tt('stime')), 'blu', `${_eur0(tt('stime') / nMesi)} al mese`)}
       <div class="bud-band-sep"></div>
-      <div class="bud-band-v bud-band-marg"><span class="bud-band-lab">Margine per extra e risparmio</span><span class="bud-band-num verde${margNeg}">${_eur0(tt('margine'))}</span><span class="riga-sotto">${_eur0(tt('margine') / nMesi)} al mese</span></div>
+      <div class="bud-band-v bud-band-marg"><span class="bud-band-lab">Margine per extra e risparmio</span><span class="bud-band-num verde${margNeg}">${_eur0(tt('margine'))}</span><span class="riga-sotto">${budAnno(C.anno).livello && budAnno(C.anno).livello.importo != null ? `cifra fissa per gli extra: ${_eur0(budAnno(C.anno).livello.importo)} al mese` : `${_eur0(tt('margine') / nMesi)} al mese`}</span></div>
     </div></section>`;
   const scoperti = C.voci.filter(r => r.info && r.info.scoperto);
   if(scoperti.length) h += `<div class="avviso" style="margin-bottom:var(--gap);">${scoperti.length === 1 ? 'Un fondo non basta' : scoperti.length + ' fondi non bastano'} a coprire le scadenze dell'anno: ${scoperti.map(r => `${_esc(r.voce.nome)} (mancano ${_eur0(r.info.mancano)}, fondo iniziale consigliato ${_eur0(r.info.fondoConsigliato)})`).join(', ')}.</div>`;
@@ -3713,6 +3770,25 @@ function budViewFondiTab(anno) {
 }
 
 // ── Risparmio ──
+function _aMese(m) { const n = MESI_LUNGHI[m]; return (n[0] === 'a' ? 'ad ' : 'a ') + n; }
+function budLivelloHtml() {
+  const anno = crAnnoOggi(), L = anno == null ? null : margLivello(anno); if(!L) return '';
+  let h = `<div class="bud-tetto"><span class="riga-main"><span class="riga-nome" style="font-weight:400;">Cifra fissa per gli extra</span><span class="riga-sotto">Ogni mese del ${anno} parti da qui, più o meno quello che avanzi o sfori il mese prima. ${L.importo == null ? `Vuoto: il margine cambia mese per mese. Consigliata: ${_eur0(L.consigliato)}.` : 'La differenza con il piano passa dal risparmio libero.'}</span></span>
+    <input class="form-input" style="width:96px;text-align:right;" inputmode="decimal" placeholder="nessuna" value="${_numIn(L.importo)}" onchange="margSetLivello(this.value)" aria-label="Cifra fissa per gli extra" /></div>`;
+  if(L.importo == null) return h;
+  const m = L.da, ora = L.cum[m], mx = Math.max(...L.cum.slice(m)), im = L.cum.indexOf(mx, m);
+  let t = ora > 0.5 ? `${_maiu(_aMese(m))} hai in anticipo dal risparmio <strong>${_eur0(ora)}</strong>.` : ora < -0.5 ? `${_maiu(_aMese(m))} hai accumulato un cuscinetto di <strong>${_eur0(-ora)}</strong>.` : '';
+  if(mx > 0.5) {
+    const ri = L.cum.findIndex((x, i) => i > im && x <= 0.5);
+    if(im > m) t += ` Il massimo sarà circa ${_eur0(mx)} ${_aMese(im)}.`;
+    t += ri > 0 ? ` Rientra ${_aMese(ri)}.` : L.cum[11] > 0.5 ? ` A dicembre ne resterebbero ${_eur0(L.cum[11])}.` : '';
+  }
+  const ms = L.straord.map((x, i) => x > 0.5 && i >= m ? `${_eur0(x)} ${_aMese(i)}` : '').filter(Boolean);
+  if(ms.length) t += ` Le entrate in più (${ms.join(', ')}) vanno tutte nel risparmio.`;
+  h += `<div class="riga-sotto" style="margin-top:8px;">${t}</div>`;
+  if(L.proponi) h += `<div class="avviso" style="margin-top:10px;">Il piano è cambiato: per chiudere l'anno in pari la cifra fissa sarebbe ${_eur0(L.consigliato)} al mese invece di ${_eur0(L.importo)}. <button class="link forte" onclick="margSetLivello(${L.consigliato})">Usa ${_eur0(L.consigliato)}</button></div>`;
+  return h;
+}
 function budViewRisparmio() {
   const M = margCalcola(), RS = progRisparmio(M);
   const att = progAttivi(), fatti = progTutti().filter(p => p.stato === 'realizzato');
@@ -3724,13 +3800,13 @@ function budViewRisparmio() {
     <div class="cr-patr-sep"></div>
     <div class="cr-patr-tot"><span>Risparmio libero</span><span${RS.libero < -0.5 ? ' style="color:var(--rosso);"' : ''}>${_eur0(RS.libero)}</span></div>
     <details class="bud-fatti"><summary class="link">Da dove viene</summary>
-      ${rigaP('Avanzi dei mesi oltre il tetto', RS.lordo)}
+      ${rigaP('Avanzi dei mesi oltre il tetto' + (M && M.mesi.some(r => r.livello != null && r.stato === 'chiuso') ? ' e differenze dalla cifra fissa' : ''), RS.lordo, RS.lordo < -0.5 ? '− ' : '')}
       ${Math.abs(RS.rientri) > 0.5 ? rigaP('Saldi dei progetti chiusi', RS.rientri, RS.rientri >= 0 ? '+ ' : '− ') : ''}
       ${RS.assegnato > 0.5 ? rigaP('Assegnato ai progetti', RS.assegnato, '− ') : ''}
       ${rigaP('Liquidità di prima del budget e movimenti fuori budget', RS.base, RS.base >= 0 ? '+ ' : '− ')}
     </details>
     <div class="bud-tetto"><span class="riga-main"><span class="riga-nome" style="font-weight:400;">Tetto al riporto</span><span class="riga-sotto">L'avanzo del mese passa al mese dopo fino a questa cifra; il resto va nel risparmio${M && M.tetto == null ? '. Vuoto: passa tutto al mese dopo' : ''}.</span></span>
-      <input class="form-input" style="width:96px;text-align:right;" inputmode="decimal" placeholder="nessuno" value="${M ? _numIn(M.tetto) : ''}" onchange="margSetTetto(this.value)" aria-label="Tetto al riporto" /></div></section>`;
+      <input class="form-input" style="width:96px;text-align:right;" inputmode="decimal" placeholder="nessuno" value="${M ? _numIn(M.tetto) : ''}" onchange="margSetTetto(this.value)" aria-label="Tetto al riporto" /></div>${budLivelloHtml()}</section>`;
   if(RS.libero < -0.5) sx += `<div class="avviso" style="margin-bottom:var(--gap);">Il risparmio libero è negativo di ${_eur0(-RS.libero)}: i soldi sui conti non bastano per fondi, progetti e spese del mese. Riduci le somme «dal risparmio» dei progetti o verifica i saldi dei conti.</div>`;
   sx += `<section class="card"><div class="cr-tit-riga"><h2 class="card-title">Progetti</h2><button class="btn" style="min-height:36px;height:36px;" onclick="budNuovoProgetto()">+ Nuovo</button></div>`;
   if(!att.length) sx += `<div class="riga-sotto">Nessun progetto in corso. Creane uno qui oppure da «Posso permettermelo?» nella Panoramica.</div>`;
@@ -3754,7 +3830,8 @@ function budViewRisparmio() {
     if(r.stato === 'corso') { dx += `<div class="riga"><div class="riga-main"><span class="riga-nome" style="font-weight:400;">${lab}</span><span class="riga-sotto">in corso · extra finora ${_eur0(r.extra)}</span></div><span class="riga-imp">${r.disp < 0 ? '− ' : ''}${_eur0(Math.abs(r.disp))} da spendere</span></div>`; return; }
     const pos = r.disp >= 0;
     const dove = pos ? [r.rout > 0.5 ? `${_eur0(r.rout)} al mese dopo` : '', r.aRisp > 0.5 ? `${_eur0(r.aRisp)} al risparmio` : ''].filter(Boolean).join(', ') : 'lo sforamento passa al mese dopo';
-    dx += `<div class="riga"><div class="riga-main"><span class="riga-nome" style="font-weight:400;">${lab}</span><span class="riga-sotto">margine ${_eur0(r.marg + r.extra)} · extra ${_eur0(r.extra)}${dove ? ' · ' + dove : ''}</span></div><span class="riga-imp" style="color:${pos ? 'var(--accent)' : 'var(--rosso)'};">${pos ? '+ ' : '− '}${_eur0(Math.abs(r.disp))}</span></div>`;
+    const lv = Math.abs(r.liv) > 0.5 ? (r.liv > 0 ? ` · ${_eur0(r.liv)} anticipati dal risparmio` : ` · ${_eur0(-r.liv)} oltre la cifra fissa, nel risparmio`) : '';
+    dx += `<div class="riga"><div class="riga-main"><span class="riga-nome" style="font-weight:400;">${lab}</span><span class="riga-sotto">margine ${_eur0(r.marg + r.extra)} · extra ${_eur0(r.extra)}${dove ? ' · ' + dove : ''}${lv}</span></div><span class="riga-imp" style="color:${pos ? 'var(--accent)' : 'var(--rosso)'};">${pos ? '+ ' : '− '}${_eur0(Math.abs(r.disp))}</span></div>`;
   });
   dx += `</section>`;
   return `<div class="bud-2col"><div>${sx}</div><div>${dx}</div></div>`;
